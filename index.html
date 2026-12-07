@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>soloabletable</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2317191f'/%3E%3Cpath d='M8 0v32M16 0v32M24 0v32M0 8h32M0 16h32M0 24h32' stroke='%23e2ad55' stroke-opacity='.35'/%3E%3Ccircle cx='16' cy='16' r='6.5' fill='%23e2ad55'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <header class="brand">
+      <div class="logo" aria-hidden="true"></div>
+      <h1>soloabletable</h1>
+      <button id="collapseBtn" class="icon-btn" title="Hide panel (Tab)" aria-label="Hide panel">&laquo;</button>
+    </header>
+
+    <div class="scroll">
+      <!-- REPLAY (only while watching one) -->
+      <section class="panel" id="rpPanel" hidden>
+        <h2>Encounter replay</h2>
+        <p id="rpInfo" class="meta"></p>
+        <ol id="rpList" class="move-list"></ol>
+        <p class="meta">Click a move to jump to it. Your own map is untouched and comes back when you exit.</p>
+        <button id="rpExit2" class="btn wide">Exit replay</button>
+      </section>
+
+      <!-- MAP -->
+      <section class="panel">
+        <h2>Map</h2>
+        <button id="loadMapBtn" class="btn primary wide">Load image or PDF…</button>
+        <input id="mapInput" type="file" accept="image/*,application/pdf,.pdf" hidden>
+        <p id="mapMeta" class="meta"></p>
+        <label id="pdfPageRow" class="field" hidden>PDF page
+          <select id="pdfPage"></select>
+        </label>
+        <details class="sub">
+          <summary>Blank battlefield</summary>
+          <div class="blank-row">
+            <input id="blankW" type="number" min="1" max="200" value="30" aria-label="Width in squares">
+            <span>×</span>
+            <input id="blankH" type="number" min="1" max="200" value="20" aria-label="Height in squares">
+            <span class="muted">sq</span>
+            <input id="blankColor" type="color" value="#cfc4a8" title="Ground color">
+            <button id="blankBtn" class="btn small">Create</button>
+          </div>
+        </details>
+      </section>
+
+      <!-- GRID -->
+      <section class="panel">
+        <h2>Grid <label class="toggle"><input id="gridShow" type="checkbox"> Show</label></h2>
+        <div class="fields three">
+          <label class="field">Square (px)<input id="gridSize" type="number" min="4" max="2000" step="0.1"></label>
+          <label class="field">Offset X<input id="gridOffX" type="number" step="0.1"></label>
+          <label class="field">Offset Y<input id="gridOffY" type="number" step="0.1"></label>
+        </div>
+        <div class="calib">
+          <button id="calibBtn" class="btn">Match map grid…</button>
+          <label class="muted">box covers <input id="calibN" type="number" min="1" max="50" value="1" aria-label="Squares across"> sq across</label>
+        </div>
+        <div class="fields three">
+          <label class="field">Color<input id="gridColor" type="color"></label>
+          <label class="field">Opacity<input id="gridOpacity" type="range" min="0.05" max="1" step="0.05"></label>
+          <label class="field">Thickness<input id="gridWidth" type="range" min="0.5" max="4" step="0.5"></label>
+        </div>
+        <label class="check"><input id="gridSnap" type="checkbox"> Snap tokens to squares <span class="muted">(hold Alt or Shift to place freely)</span></label>
+        <div class="fields two">
+          <label class="field">Feet per square<input id="gridFeet" type="number" min="0" step="1"></label>
+          <label class="field">Diagonals
+            <select id="gridDiag">
+              <option value="equal">Count as 1</option>
+              <option value="alt">Alternate 1 / 2</option>
+            </select>
+          </label>
+        </div>
+      </section>
+
+      <!-- ADD TOKENS -->
+      <section class="panel">
+        <h2>Add tokens</h2>
+        <label class="field">Name<input id="addName" type="text" maxlength="40" placeholder="e.g. Goblin" autocomplete="off"></label>
+        <div class="field">Color<div id="addSwatches" class="swatches"></div></div>
+        <div class="fields size-count">
+          <label class="field">Size<select id="addSize"></select></label>
+          <label class="field">How many<input id="addCount" type="number" min="1" max="50" value="1"></label>
+        </div>
+        <div class="pic-row">
+          <div id="addPicPreview" class="pic-preview" aria-hidden="true"></div>
+          <button id="addPicBtn" class="btn small">Picture…</button>
+          <button id="addPicClear" class="btn small ghost" hidden>Remove</button>
+          <span class="muted">optional</span>
+          <input id="addPicInput" type="file" accept="image/*" hidden>
+        </div>
+        <button id="addBtn" class="btn primary wide">Add to map</button>
+      </section>
+
+      <!-- AREA TEMPLATES -->
+      <section class="panel" id="tplPanel">
+        <h2>Area templates <span id="tplCount" class="count"></span></h2>
+        <label class="field">Quick pick
+          <select id="tplPreset"></select>
+        </label>
+        <div id="tplShapes" class="seg" role="radiogroup" aria-label="Template shape"></div>
+        <div class="fields two">
+          <label class="field" data-for="circle ring"><span>Radius (<span class="unit">ft</span>)</span><input id="tplR" type="number" min="0" step="5" value="20"></label>
+          <label class="field" data-for="ring"><span>Thickness (<span class="unit">ft</span>)</span><input id="tplT" type="number" min="0" step="5" value="5"></label>
+          <label class="field" data-for="rect line cone"><span>Length (<span class="unit">ft</span>)</span><input id="tplL" type="number" min="0" step="5" value="30"></label>
+          <label class="field" data-for="rect line"><span>Width (<span class="unit">ft</span>)</span><input id="tplW" type="number" min="0" step="5" value="5"></label>
+        </div>
+        <label class="field">Label<input id="tplName" type="text" maxlength="40" placeholder="Optional, e.g. Fireball" autocomplete="off"></label>
+        <div class="field">Color<div id="tplSwatches" class="swatches"></div></div>
+        <button id="tplPlaceBtn" class="btn primary wide" title="Shortcut: T">Place on map</button>
+        <p class="meta">Click the map to drop it. Cones and lines: press where they start, then drag to aim.</p>
+        <ul id="tplList" class="token-list tpl-list" hidden></ul>
+        <label class="field">A token is hit when the area covers
+          <select id="hitRule">
+            <option value="touch">any part of its space</option>
+            <option value="half">half of one of its squares</option>
+            <option value="center">its center point</option>
+          </select>
+        </label>
+        <button id="clearTplBtn" class="btn small ghost danger" hidden>Remove all templates</button>
+      </section>
+
+      <!-- LABELS -->
+      <section class="panel" id="lblPanel">
+        <h2>Labels <span id="lblCount" class="count"></span>
+          <label class="toggle" title="Always show labels under tokens (otherwise they show on hover) · L"><input id="showLabels" type="checkbox" checked> Show</label>
+        </h2>
+        <p class="meta">Drag a label onto a token, or onto an area template to tag everyone inside it. Click a label to rename, recolor or delete it.</p>
+        <div id="lblLib" class="lbl-lib"></div>
+        <div id="lblEdit" class="lbl-edit" hidden>
+          <div class="lbl-edit-head">
+            <input id="lblEdName" type="text" maxlength="30" aria-label="Label name" autocomplete="off">
+            <button id="lblEdClose" class="icon-btn" title="Done" aria-label="Done editing">&times;</button>
+          </div>
+          <div id="lblEdSwatches" class="swatches"></div>
+          <div class="lbl-edit-foot">
+            <span id="lblEdUse" class="muted"></span>
+            <button id="lblEdClear" class="btn small ghost">Remove from all</button>
+            <button id="lblEdDel" class="btn small ghost danger">Delete</button>
+          </div>
+        </div>
+        <div class="lbl-new">
+          <input id="lblNewName" type="text" maxlength="30" placeholder="New label, e.g. Poisoned" autocomplete="off" aria-label="New label name">
+          <input id="lblNewColor" type="color" title="Label color" aria-label="Label color">
+          <button id="lblNewBtn" class="btn small">Add</button>
+        </div>
+        <button id="lblCommonBtn" class="btn small ghost">+ Add common conditions</button>
+      </section>
+
+      <!-- TOKEN LIST -->
+      <section class="panel">
+        <h2>On the map <span id="tokenCount" class="count"></span>
+          <label class="toggle" title="Always show name tags (otherwise they show on hover)"><input id="showNames" type="checkbox"> Names</label>
+        </h2>
+        <ul id="tokenList" class="token-list"></ul>
+        <div class="row">
+          <button id="clearBubblesBtn" class="btn small ghost" hidden>Clear speech bubbles</button>
+          <button id="clearTokensBtn" class="btn small ghost danger">Remove all tokens</button>
+        </div>
+      </section>
+
+      <!-- NOTES -->
+      <section class="panel" id="notePanel">
+        <h2>Notes <span id="noteCount" class="count"></span>
+          <label class="toggle" title="Show sticky notes"><input id="showNotes" type="checkbox" checked> Show</label>
+        </h2>
+        <div class="note-new">
+          <div id="noteSwatches" class="note-swatches" aria-label="Color for new notes"></div>
+          <button id="noteAddBtn" class="btn small primary">+ Add note</button>
+        </div>
+        <p class="meta">Or double-click an empty spot on the map. Drag a note by its top strip, resize it from the corner, and pin it to keep it on screen while you pan and zoom.</p>
+        <ul id="noteList" class="token-list note-list" hidden></ul>
+        <button id="clearNotesBtn" class="btn small ghost danger" hidden>Remove all notes</button>
+      </section>
+
+      <!-- ENCOUNTER RECORDING -->
+      <section class="panel" id="recPanel">
+        <h2>Encounter recording</h2>
+        <div id="recIdle" class="rec-box">
+          <button id="recStartBtn" class="btn wide rec-start"><span class="rec-dot"></span>Record encounter</button>
+          <p class="meta">Writes down every token, template, label, note and speech bubble change as a list of moves, like a chess score sheet. Watch it again later from the saved file.</p>
+        </div>
+        <div id="recActive" class="rec-box" hidden>
+          <div class="rec-status"><span class="rec-dot live"></span>Recording · <b id="recCount">0 moves</b></div>
+          <ol id="recList" class="move-list"></ol>
+          <button id="recStopBtn" class="btn wide rec-stop"><span class="rec-square"></span>Stop &amp; save file</button>
+          <p class="meta">Ctrl+Z takes a move back out of the recording.</p>
+        </div>
+        <div id="recLast" class="rec-box" hidden>
+          <p class="meta"><b>Last recording</b> · <span id="recLastInfo"></span></p>
+          <div class="row">
+            <button id="recLastWatch" class="btn small">Watch it</button>
+            <button id="recLastSave" class="btn small">Save file again</button>
+            <button id="recLastDiscard" class="btn small ghost">Discard</button>
+          </div>
+        </div>
+        <button id="recOpenBtn" class="btn small ghost">Watch an encounter file…</button>
+      </section>
+
+      <!-- SCENE -->
+      <section class="panel">
+        <h2>Scene</h2>
+        <p class="meta">Your map, grid, tokens, templates, labels and notes autosave in this browser. Save a scene file to keep an encounter for later or move it to another computer.</p>
+        <div class="row">
+          <button id="exportBtn" class="btn">Save scene file</button>
+          <button id="importBtn" class="btn">Open scene file</button>
+          <input id="importInput" type="file" accept=".json,application/json" hidden>
+        </div>
+      </section>
+
+      <details class="panel help">
+        <summary>Controls &amp; shortcuts</summary>
+        <dl>
+          <dt>Pan</dt><dd>Drag empty space · or hold <kbd>Space</kbd> / middle-drag</dd>
+          <dt>Zoom</dt><dd>Mouse wheel · <kbd>+</kbd> <kbd>−</kbd> · <kbd>F</kbd> fit map</dd>
+          <dt>Move token</dt><dd>Drag it · arrow keys move 1 square</dd>
+          <dt>Free place</dt><dd>Hold <kbd>Alt</kbd> or <kbd>Shift</kbd> while dropping</dd>
+          <dt>Duplicate</dt><dd><kbd>Ctrl</kbd>+<kbd>D</kbd></dd>
+          <dt>Delete</dt><dd><kbd>Del</kbd></dd>
+          <dt>Undo / redo</dt><dd><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd></dd>
+          <dt>Grid / names</dt><dd><kbd>G</kbd> / <kbd>N</kbd></dd>
+          <dt>Hide panel</dt><dd><kbd>Tab</kbd></dd>
+          <dt>Token picture</dt><dd>Drop an image file onto a token</dd>
+          <dt>Area template</dt><dd><kbd>T</kbd> places one · click a template to select it</dd>
+          <dt>Aim / rotate</dt><dd>Drag the white handle · <kbd>R</kbd> / <kbd>Shift</kbd>+<kbd>R</kbd> turns 15°</dd>
+          <dt>Move template</dt><dd>Drag it once selected · arrow keys move 1 square</dd>
+          <dt>Replay</dt><dd><kbd>←</kbd> <kbd>→</kbd> step · <kbd>Space</kbd> play/pause · <kbd>Home</kbd> / <kbd>End</kbd></dd>
+          <dt>Notes</dt><dd><b>+ Note</b> (bottom right) or double-click the map · drag the top strip · pin keeps it on screen</dd>
+          <dt>Speech</dt><dd>Double-click a token · or select it and press <kbd>Enter</kbd> (speech) / <kbd>Shift</kbd>+<kbd>Enter</kbd> (thought). In the bubble: <kbd>Enter</kbd> done · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line · <kbd>Esc</kbd> cancel</dd>
+          <dt>Labels</dt><dd>Drag from the sidebar onto a token or template · remove with × in the token card · <kbd>L</kbd> shows/hides</dd>
+        </dl>
+      </details>
+    </div>
+  </aside>
+
+  <main id="viewport">
+    <div id="world">
+      <img id="mapImg" alt="" draggable="false">
+      <svg id="gridSvg" aria-hidden="true"><path id="gridPath" fill="none"/></svg>
+      <svg id="tplSvg" width="1" height="1" aria-hidden="true"></svg>
+      <div id="noteLayer"></div>
+      <svg id="rpSvg" width="1" height="1" aria-hidden="true"></svg>
+      <svg id="guideSvg" aria-hidden="true"><line id="moveLine"/></svg>
+      <div id="tokenLayer"></div>
+      <svg id="tplTopSvg" width="1" height="1" aria-hidden="true"></svg>
+      <div id="bubbleLayer"></div>
+      <div id="guideLayer" aria-hidden="true">
+        <div id="originGhost" class="mv-ghost origin"></div>
+        <div id="snapGhost" class="mv-ghost snap"></div>
+        <div id="moveLabel" class="move-label"></div>
+        <div id="calibRect"></div>
+      </div>
+    </div>
+
+    <div id="empty" class="empty">
+      <div class="empty-card hud">
+        <div class="empty-icon" aria-hidden="true"></div>
+        <h2>Drop a battle map here</h2>
+        <p>PNG, JPG, WebP or PDF. You can also paste an image with <kbd>Ctrl</kbd>+<kbd>V</kbd>.</p>
+        <button id="emptyLoadBtn" class="btn primary">Choose a file</button>
+      </div>
+    </div>
+
+    <div id="calibHint" class="hud banner" hidden>
+      Drag a box over exactly <b id="calibHintN">1 × 1</b> map square(s). Then fine-tune with the numbers. <kbd>Esc</kbd> cancels.
+    </div>
+
+    <div id="placeHint" class="hud banner" hidden>
+      Click the map to place <b id="placeHintWhat"></b>.<span id="placeHintAim"> Hold the button and drag to aim.</span> <kbd>Esc</kbd> cancels.
+    </div>
+
+    <button id="expandBtn" class="hud icon-btn expand" title="Show panel (Tab)" aria-label="Show panel">&raquo;</button>
+
+    <div id="editor" class="hud editor" hidden>
+      <div class="ed-head">
+        <div id="edPreview" class="ed-preview"></div>
+        <input id="edName" type="text" maxlength="40" aria-label="Token name" autocomplete="off">
+        <button id="edClose" class="icon-btn" title="Deselect (Esc)" aria-label="Deselect">&times;</button>
+      </div>
+      <div id="edSwatches" class="swatches"></div>
+      <div class="ed-row">
+        <select id="edSize" aria-label="Token size"></select>
+        <button id="edPicBtn" class="btn small">Picture…</button>
+        <button id="edPicClear" class="btn small ghost">No picture</button>
+        <input id="edPicInput" type="file" accept="image/*" hidden>
+      </div>
+      <div class="ed-lbls">
+        <div id="edLabels" class="ed-lbl-pills"></div>
+        <select id="edAddLabel" class="lbl-add" aria-label="Add a label"></select>
+      </div>
+      <div class="ed-row ed-say">
+        <button id="edSay" class="btn small" title="Speech bubble (Enter)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3h11v7.5H8l-3.5 2.8v-2.8h-2Z"/></svg>Say…</button>
+        <button id="edThink" class="btn small" title="Thought bubble (Shift+Enter)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 9.6a2.6 2.6 0 0 1-.7-5.1 3.3 3.3 0 0 1 6.2-.6 2.5 2.5 0 0 1 2.3 4.2 2.3 2.3 0 0 1-3.2 1.5 2.6 2.6 0 0 1-4.6 0Z"/><circle cx="4.2" cy="12.2" r="1.1"/><circle cx="2.6" cy="14.2" r=".6"/></svg>Think…</button>
+        <button id="edHush" class="btn small ghost" title="Remove this token’s bubble" hidden>Remove bubble</button>
+      </div>
+      <div class="ed-row">
+        <button id="edDup" class="btn small" title="Ctrl+D">Duplicate</button>
+        <button id="edFront" class="btn small">Bring to front</button>
+        <button id="edDel" class="btn small ghost danger" title="Delete">Delete</button>
+      </div>
+    </div>
+
+    <div id="tplEditor" class="hud editor" hidden>
+      <div class="ed-head">
+        <span id="tplEdIcon" class="ed-icon" aria-hidden="true"></span>
+        <input id="tplEdName" type="text" maxlength="40" placeholder="Label (optional)" aria-label="Template label" autocomplete="off">
+        <button id="tplEdClose" class="icon-btn" title="Deselect (Esc)" aria-label="Deselect">&times;</button>
+      </div>
+      <div class="fields tpl-ed-dims">
+        <label class="field">Shape<select id="tplEdKind"></select></label>
+        <label class="field" data-for="circle ring"><span>Radius <span class="unit">ft</span></span><input id="tplEdR" type="number" min="0" step="5"></label>
+        <label class="field" data-for="ring"><span>Thick <span class="unit">ft</span></span><input id="tplEdT" type="number" min="0" step="5"></label>
+        <label class="field" data-for="rect line cone"><span>Length <span class="unit">ft</span></span><input id="tplEdL" type="number" min="0" step="5"></label>
+        <label class="field" data-for="rect line"><span>Width <span class="unit">ft</span></span><input id="tplEdW" type="number" min="0" step="5"></label>
+        <label class="field" data-for="rect line cone">Angle °<input id="tplEdA" type="number" step="15"></label>
+      </div>
+      <div id="tplEdSwatches" class="swatches"></div>
+      <div class="hits-box">
+        <div id="tplEdHitCount" class="muted"></div>
+        <div id="tplEdHits" class="chips"></div>
+      </div>
+      <div class="ed-row ed-actions">
+        <button id="tplEdDup" class="btn small" title="Ctrl+D">Duplicate</button>
+        <button id="tplEdDel" class="btn small ghost danger" title="Delete">Delete</button>
+      </div>
+    </div>
+
+    <div id="noteHud"></div>
+
+    <div id="recPill" class="hud rec-pill" hidden>
+      <span class="rec-dot live"></span><b>REC</b><span id="recPillCount">0 moves</span>
+      <button id="recPillStop" class="btn small">Stop</button>
+    </div>
+
+    <div id="rpBar" class="hud rp-bar" hidden>
+      <div class="rp-row">
+        <button id="rpFirst" class="icon-btn" title="Back to the start (Home)" aria-label="Back to the start"><svg viewBox="0 0 16 16"><path class="bar" d="M3.5 3v10"/><path d="M13 3 5.5 8 13 13Z"/></svg></button>
+        <button id="rpPrev" class="icon-btn" title="Previous move (←)" aria-label="Previous move"><svg viewBox="0 0 16 16"><path d="M11.5 3 4 8l7.5 5Z"/></svg></button>
+        <button id="rpPlay" class="rp-play" title="Play (Space)" aria-label="Play"><svg class="i-play" viewBox="0 0 16 16"><path d="M5 2.5 13.5 8 5 13.5Z"/></svg><svg class="i-pause" viewBox="0 0 16 16"><path class="bar" d="M5.5 3v10M10.5 3v10"/></svg></button>
+        <button id="rpNext" class="icon-btn" title="Next move (→)" aria-label="Next move"><svg viewBox="0 0 16 16"><path d="M4.5 3 12 8l-7.5 5Z"/></svg></button>
+        <button id="rpLast" class="icon-btn" title="Jump to the end (End)" aria-label="Jump to the end"><svg viewBox="0 0 16 16"><path class="bar" d="M12.5 3v10"/><path d="M3 3l7.5 5L3 13Z"/></svg></button>
+        <span id="rpCount" class="rp-count"></span>
+        <input id="rpScrub" type="range" min="0" max="0" value="0" aria-label="Move">
+        <select id="rpSpeed" aria-label="Playback speed" title="Time per move when playing">
+          <option value="2000">Slow</option>
+          <option value="1000" selected>Normal</option>
+          <option value="450">Fast</option>
+        </select>
+        <button id="rpExit" class="btn small">Exit replay</button>
+      </div>
+      <div id="rpDesc" class="rp-desc" aria-live="polite"></div>
+    </div>
+
+    <div class="hud zoom">
+      <button id="zoomOut" class="icon-btn" title="Zoom out (−)" aria-label="Zoom out">&minus;</button>
+      <button id="zoomReset" class="zoom-label" title="Zoom to 100%">100%</button>
+      <button id="zoomIn" class="icon-btn" title="Zoom in (+)" aria-label="Zoom in">+</button>
+      <span class="sep"></span>
+      <button id="fitBtn" class="btn small ghost" title="Fit map to window (F)">Fit</button>
+      <span class="sep"></span>
+      <button id="noteHudBtn" class="btn small ghost" title="Add a sticky note (or double-click the map)">+ Note</button>
+    </div>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  </main>
+</div>
+<div id="dropOverlay" class="drop-overlay"><div>Drop to load</div></div>
+<script src="app.js"></script>
+</body>
+</html>
