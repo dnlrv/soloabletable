@@ -10,6 +10,23 @@
   const mod = (a, b) => ((a % b) + b) % b;
   const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
   const isTyping = (el) => !!el && (el.isContentEditable || /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName));
+  function mkEl(tag, cls, text) {
+    const el = document.createElement(tag);
+    if (tag === 'button') el.type = 'button';
+    if (cls) el.className = cls;
+    if (text != null) el.textContent = text;
+    return el;
+  }
+  // Buttons that open a hidden file input, and what to do with the file that's picked.
+  function onPick(inputId, buttonIds, use) {
+    const input = $(inputId);
+    for (const id of buttonIds) $(id).addEventListener('click', () => input.click());
+    input.addEventListener('change', () => {
+      const f = input.files[0];
+      input.value = ''; // so the same file can be picked again
+      if (f) use(f);
+    });
+  }
   const HEX = /^#[0-9a-f]{6}$/i;
   // what scene and encounter files are marked with; files saved before the rename say 'battle-map'
   const APP_ID = 'soloabletable';
@@ -123,7 +140,7 @@
   // ------------------------------------------------------------------ elements
   const viewport = $('viewport'), world = $('world'), mapImg = $('mapImg');
   const gridSvg = $('gridSvg'), gridPath = $('gridPath');
-  const guideSvg = $('guideSvg'), moveLine = $('moveLine'), hexGhost = $('hexGhost');
+  const moveLine = $('moveLine'), hexGhost = $('hexGhost');
   const tokenLayer = $('tokenLayer');
   const tplSvg = $('tplSvg'), tplTopSvg = $('tplTopSvg');
   const originGhost = $('originGhost'), snapGhost = $('snapGhost'), moveLabel = $('moveLabel'), calibRect = $('calibRect');
@@ -221,8 +238,7 @@
     if (!byId(selectedId)) selectedId = null;
     if (!tplById(selectedTplId)) selectedTplId = null;
     if (!lblById(selectedLblId)) selectedLblId = null;
-    renderTemplates(); renderTplList(); renderTplEditor();
-    renderTokens(); changed();
+    renderBoard(); changed();
   }
   function undo() {
     if (!undoStack.length) return toast('Nothing to undo');
@@ -263,8 +279,25 @@
     return l >= min ? hex : shade(hex, (min - l) / (1 - l));
   }
   const labelScale = (len) => (len <= 1 ? 0.5 : len === 2 ? 0.42 : len === 3 ? 0.33 : len === 4 ? 0.26 : 0.21);
+  // Pictures are stored as text (data URLs). On the page each one gets a short address instead, so drawing
+  // a token doesn't hand the browser the whole picture again.
+  const imgUrls = new Map(); // imgId -> { data, url, keep }
+  function imgUrl(id) {
+    const data = id && S.images[id];
+    if (!data) return '';
+    let e = imgUrls.get(id);
+    if (!e || e.data !== data) {
+      if (e) URL.revokeObjectURL(e.url);
+      let url = data;
+      try { url = URL.createObjectURL(dataUrlToBlob(data)); } catch { /* damaged: it just won't show */ }
+      e = { data, url, keep: new Image() };
+      e.keep.src = e.url; // stays loaded, so a redrawn token shows it straight away
+      imgUrls.set(id, e);
+    }
+    return e.url;
+  }
   function paintSwatchLike(el, color, imgId) {
-    const img = imgId && S.images[imgId];
+    const img = imgUrl(imgId);
     el.style.setProperty('--c', color);
     el.style.setProperty('--ring', img ? color : shade(color, -0.38));
     el.style.backgroundImage = img ? `url("${img}")` : '';
@@ -609,55 +642,46 @@
   }
   function gridChanged() {
     renderGrid(); renderTokenLayer(); renderTemplates(); updateUnits(); renderMapInfo(); renderNotes();
-    refreshHits(null, true); renderTplList(); renderTplEditor(); changed();
+    if (updateHits(null, true)) renderTokenList();
+    renderTplList(); renderTplEditor(); changed();
   }
 
   // ------------------------------------------------------------------ tokens: rendering
   const byId = (id) => S.tokens.find((t) => t.id === id);
 
   function buildTokenEl(t) {
-    const el = document.createElement('div');
-    el.className = 'token' + (t.id === selectedId ? ' selected' : '');
+    const el = mkEl('div', 'token' + (t.id === selectedId ? ' selected' : ''));
     el.dataset.id = t.id;
     const px = t.size * S.grid.size;
     const img = t.img && S.images[t.img];
     const { label, num: n } = labelFor(t.name);
 
-    const disc = document.createElement('div');
-    disc.className = 'disc';
+    const disc = mkEl('div', 'disc');
     paintSwatchLike(disc, t.color, t.img);
     disc.style.color = inkFor(t.color);
     disc.style.borderWidth = Math.max(1, px * (img ? 0.075 : 0.055)) + 'px';
     if (!img) {
-      const span = document.createElement('span');
-      span.className = 'label';
-      span.textContent = label;
+      const span = mkEl('span', 'label', label);
       span.style.fontSize = px * labelScale(label.length) + 'px';
       disc.appendChild(span);
     }
     el.appendChild(disc);
 
     if (img && n) {
-      const badge = document.createElement('div');
-      badge.className = 'badge';
-      badge.textContent = n;
+      const badge = mkEl('div', 'badge', n);
       badge.style.fontSize = px * 0.24 + 'px';
       badge.style.borderWidth = Math.max(1, px * 0.035) + 'px';
       el.appendChild(badge);
     }
     // caption under the token: label pills, then the name tag
-    const cap = document.createElement('div');
-    cap.className = 'cap';
+    const cap = mkEl('div', 'cap');
     const lbls = tokenLbls(t);
     if (lbls.length) {
-      const row = document.createElement('div');
-      row.className = 'conds';
+      const row = mkEl('div', 'conds');
       for (const lb of lbls) row.appendChild(lblPill(lb));
       cap.appendChild(row);
     }
-    const tag = document.createElement('div');
-    tag.className = 'tag';
-    tag.textContent = t.name;
+    const tag = mkEl('div', 'tag', t.name);
     cap.appendChild(tag);
     el.appendChild(cap);
     positionTokenEl(el, t);
@@ -668,16 +692,13 @@
   const tokenLbls = (t) => (t.labels || []).map(lblById).filter(Boolean);
   const lblUses = (id) => S.tokens.filter((t) => (t.labels || []).includes(id));
   function lblPill(lb, removable = false) {
-    const el = document.createElement('span');
-    el.className = 'cond';
+    const el = mkEl('span', 'cond');
     el.dataset.id = lb.id;
     el.style.setProperty('--c', lb.color);
     el.style.setProperty('--ink', inkFor(lb.color));
     el.append(lb.name);
     if (removable) {
-      const x = document.createElement('button');
-      x.type = 'button';
-      x.className = 'x';
+      const x = mkEl('button', 'x');
       x.dataset.id = lb.id;
       x.title = `Remove ${lb.name}`;
       x.setAttribute('aria-label', `Remove ${lb.name}`);
@@ -695,12 +716,20 @@
     if (t.id === selectedId) placeRollMenu();
   }
   const tokenEl = (id) => tokenLayer.querySelector(`.token[data-id="${CSS.escape(id)}"]`);
+  function applyShown() {
+    world.classList.toggle('hide-names', !S.showNames);
+    world.classList.toggle('hide-labels', !S.showLabels);
+  }
+  function setShown(key, on) { // key: showNames, showLabels or showNotes, from its checkbox or its shortcut
+    S[key] = $(key).checked = on;
+    if (key === 'showNotes') renderNotes(); else applyShown();
+    changed();
+  }
   function renderTokenLayer() {
     const frag = document.createDocumentFragment();
     for (const t of S.tokens) frag.appendChild(buildTokenEl(t));
     tokenLayer.replaceChildren(frag);
-    world.classList.toggle('hide-names', !S.showNames);
-    world.classList.toggle('hide-labels', !S.showLabels);
+    applyShown();
     renderBubbles();
   }
   function refreshToken(t) {
@@ -708,7 +737,15 @@
     if (old) old.replaceWith(buildTokenEl(t));
   }
   function renderTokens() {
-    renderTokenLayer(); renderTokenList(); renderEditor(); refreshHits(null, true); renderLabelLib();
+    renderTokenLayer();
+    const moved = updateHits(null, true);
+    renderTokenList(); renderEditor(); renderLabelLib();
+    if (moved) { renderTplList(); renderTplEditor(); }
+  }
+  // tokens and areas, with everything that lists them, each drawn once
+  function renderBoard() {
+    renderTemplates(); renderTokenLayer(); updateHits(null, true);
+    renderTokenList(); renderEditor(); renderLabelLib(); renderTplList(); renderTplEditor();
   }
 
   function renderTokenList() {
@@ -717,9 +754,7 @@
     $('tokenCount').textContent = S.tokens.length ? `(${S.tokens.length})` : '';
     $('clearBubblesBtn').hidden = !S.tokens.some((t) => t.bubble);
     if (!S.tokens.length) {
-      const li = document.createElement('li');
-      li.className = 'none';
-      li.textContent = 'No tokens yet. Add some above.';
+      const li = mkEl('li', 'none', 'No tokens yet. Add some above.');
       list.appendChild(li);
       return;
     }
@@ -728,39 +763,31 @@
       const li = document.createElement('li');
       li.dataset.id = t.id;
       if (t.id === selectedId) li.className = 'on';
-      const dot = document.createElement('span');
-      dot.className = 'dot';
+      const dot = mkEl('span', 'dot');
       paintSwatchLike(dot, t.color, t.img);
-      const who = document.createElement('span');
-      who.className = 'who';
-      const nm = document.createElement('span');
-      nm.className = 'nm';
-      nm.textContent = t.name;
+      const who = mkEl('span', 'who');
+      const nm = mkEl('span', 'nm', t.name);
       who.appendChild(nm);
       const lbls = tokenLbls(t);
       if (lbls.length) {
-        const row = document.createElement('span');
-        row.className = 'mini-conds';
+        const row = mkEl('span', 'mini-conds');
         for (const lb of lbls) row.appendChild(lblPill(lb));
         who.appendChild(row);
       }
-      const del = document.createElement('button');
-      del.className = 'icon-btn del';
+      const del = mkEl('button', 'icon-btn del');
       del.title = 'Remove from map';
       del.setAttribute('aria-label', `Remove ${t.name}`);
       del.textContent = '×';
       li.append(dot, who);
       if (t.bubble) {
-        const say = document.createElement('span');
-        say.className = 'say-ic';
+        const say = mkEl('span', 'say-ic');
         say.title = `${t.name} ${t.bubble.kind === 'thought' ? 'thinks' : 'says'}: ${t.bubble.text}`;
         say.innerHTML = t.bubble.kind === 'thought' ? THINK_SVG : SAY_SVG;
         li.appendChild(say);
       }
       const inAreas = hits.get(t.id);
       if (inAreas) {
-        const hd = document.createElement('span');
-        hd.className = 'hitdots';
+        const hd = mkEl('span', 'hitdots');
         hd.title = 'In: ' + inAreas.map(tplTitle).join(', ');
         for (const c of new Set(inAreas.map((tp) => tp.color))) {
           const i = document.createElement('i');
@@ -770,9 +797,7 @@
         li.appendChild(hd);
       }
       if (t.size !== 1) {
-        const sz = document.createElement('span');
-        sz.className = 'sz';
-        sz.textContent = t.size === 0.5 ? '½' : `${t.size}×${t.size}`;
+        const sz = mkEl('span', 'sz', t.size === 0.5 ? '½' : `${t.size}×${t.size}`);
         li.appendChild(sz);
       }
       li.appendChild(del);
@@ -784,12 +809,15 @@
   let edSwatches, addSwatches;
   let editSnap = null, editPushed = false;
 
+  function markSelected() { // selecting a token only moves the highlight, on the map and in the list
+    for (const el of tokenLayer.children) el.classList.toggle('selected', el.dataset.id === selectedId);
+    for (const li of $('tokenList').children) li.classList.toggle('on', !!selectedId && li.dataset.id === selectedId);
+  }
   function select(id) {
-    if (id !== selectedId) { editSnap = null; editPushed = false; }
+    if (id !== selectedId) endEdit();
     if (id && selectedTplId) { selectedTplId = null; renderTemplates(); renderTplList(); renderTplEditor(); }
     selectedId = id;
-    for (const el of tokenLayer.children) el.classList.toggle('selected', el.dataset.id === id);
-    renderTokenList(); renderEditor();
+    markSelected(); renderEditor();
   }
   function renderEditor() {
     const t = byId(selectedId);
@@ -934,7 +962,14 @@
     for (let i = cards.length - 1; i >= 0; i--) { room -= tall[i]; cards[i].hidden = room < 0; }
   }
 
-  // Group every change made while one editor control has focus into a single undo step.
+  // Every change made while one control has the focus is a single undo step: startEdit as it gets the focus,
+  // beginEdit before each change, endEdit once it's left or something else is selected.
+  function startEdit() { if (!editPushed) editSnap = snapshot(); }
+  function endEdit() { editSnap = null; editPushed = false; }
+  function groupEdits(card) {
+    card.addEventListener('focusin', startEdit);
+    card.addEventListener('focusout', endEdit);
+  }
   function beginEdit() {
     if (!editPushed) { pushHistory(editSnap || snapshot()); editPushed = true; }
   }
@@ -943,7 +978,11 @@
     if (!t) return;
     beginEdit();
     fn(t);
-    refreshToken(t); renderTokenList(); renderEditor(); refreshHits(null, true); changed();
+    refreshToken(t);
+    const moved = updateHits(null, true);
+    renderTokenList(); renderEditor();
+    if (moved) { renderTplList(); renderTplEditor(); }
+    changed();
   }
 
   // ------------------------------------------------------------------ tokens: actions
@@ -963,6 +1002,13 @@
     const id = 'img_' + uid();
     S.images[id] = dataUrl;
     return id;
+  }
+  async function withPicture(file, use) {
+    try { use(await imageFileToToken(file)); } catch (err) { toast(err.message, 4000, true); }
+  }
+  function setSelectedPicture(data) {
+    pushHistory(); editPushed = true; // always an undo step of its own
+    editSelected((t) => { t.img = registerImage(data); });
   }
   function addTokens() {
     const name = $('addName').value.trim() || 'Token';
@@ -985,7 +1031,7 @@
       last = t;
     }
     selectedId = last.id;
-    editSnap = null; editPushed = false;
+    endEdit();
     renderTokens(); changed();
     if (!S.map) toast('Tip: load a map first, or create a blank battlefield.');
   }
@@ -1001,7 +1047,7 @@
     delete copy.bubble; // the copy hasn't said anything yet
     S.tokens.push(copy);
     selectedId = copy.id;
-    editSnap = null; editPushed = false;
+    endEdit();
     renderTokens(); changed();
   }
   function deleteToken(id) {
@@ -1099,8 +1145,7 @@
     const size = hexXY(m.width / S.grid.size, m.height / S.grid.size); // hex rows are packed closer together
     const { x: cols, y: rows } = isHex() ? hexXY(size.x, Math.max(0, (size.y - 2 * HEX_R) / HEX_ROW + 1)) : size;
     meta.replaceChildren();
-    const b = document.createElement('b');
-    b.textContent = m.name + (m.pdfBlob ? ` (page ${m.page})` : '');
+    const b = mkEl('b', '', m.name + (m.pdfBlob ? ` (page ${m.page})` : ''));
     meta.append(b, document.createElement('br'),
       `${m.width} × ${m.height} px · about ${cols.toFixed(1)} × ${rows.toFixed(1)} ${isHex() ? 'hexes' : 'squares'}`);
     row.hidden = !(m.pdfBlob && m.pageCount > 1);
@@ -1296,7 +1341,7 @@
       img: typeof t.img === 'string' ? t.img : null,
       x: num(t.x, 0), y: num(t.y, 0),
       labels: Array.isArray(t.labels) ? [...new Set(t.labels.filter((x) => typeof x === 'string'))].slice(0, 50) : [],
-      rolls: Array.isArray(t.rolls) ? [...new Set(t.rolls.filter((x) => typeof x === 'string'))].slice(0, 100) : [],
+      rolls: Array.isArray(t.rolls) ? [...new Set(t.rolls.filter((x) => typeof x === 'string'))].slice(0, SAVED_ROLLS_MAX) : [],
     };
     const b = t.bubble, text = b && typeof b === 'object' ? bubbleText(b.text) : '';
     if (text) out.bubble = { kind: bubbleKind(b.kind), text };
@@ -1365,7 +1410,7 @@
     } catch { return null; }
   }
   // Labels and saved rolls that come with a file are added to yours. One you already have (same name)
-  // stays as it is. Both return what each of the file's ids is called here.
+  // stays as it is. Both tell what each of the file's ids is called here.
   function mergeLabels(list) {
     const ids = new Map();
     for (const l of list) {
@@ -1375,20 +1420,26 @@
     }
     return ids;
   }
-  function mergeRolls(fileRolls, fileGroups) {
+  function mergeRolls(fileRolls, fileGroups, tokens) {
     const myRolls = S.savedRolls;
     const mineFor = (r) => myRolls.find((m) => m.id === r.id) || myRolls.find((m) => m.name.toLowerCase() === r.name.toLowerCase());
-    const newRolls = fileRolls.filter((r) => !mineFor(r)), groupIds = new Map();
+    let newRolls = fileRolls.filter((r) => !mineFor(r));
+    const groupIds = new Map(), room = Math.max(0, SAVED_ROLLS_MAX - myRolls.length), left = newRolls.length - room;
+    if (left > 0) { // too many to keep them all: the ones on its tokens come first
+      const used = new Set(tokens.flatMap((t) => t.rolls));
+      newRolls = [...newRolls.filter((r) => used.has(r.id)), ...newRolls.filter((r) => !used.has(r.id))].slice(0, room);
+    }
     const ids = new Map(fileRolls.map((r) => [r.id, (mineFor(r) || r).id]));
     for (const g of fileGroups) {
       const same = rollGroupById(g.id) || rollGroupNamed(g.name);
       if (same) groupIds.set(g.id, same.id);
       // (not one that would only be empty because you already have all of its rolls)
-      else if (newRolls.some((r) => r.group === g.id) || !fileRolls.some((r) => r.group === g.id)) S.rollGroups.push(g);
+      else if (S.rollGroups.length < ROLL_GROUPS_MAX && (newRolls.some((r) => r.group === g.id) || !fileRolls.some((r) => r.group === g.id))) S.rollGroups.push(g);
     }
-    for (const r of newRolls) r.group = groupIds.get(r.group) || r.group;
+    for (const r of newRolls) r.group = groupIds.get(r.group) || (rollGroupById(r.group) ? r.group : null);
     S.savedRolls = [...myRolls, ...newRolls];
-    return ids;
+    const full = left > 0 ? `${left} saved roll${left === 1 ? '' : 's'} didn’t fit: the limit is ${SAVED_ROLLS_MAX}.` : '';
+    return { ids, full };
   }
   function adoptIds(tokens, labelIds, rollIds) {
     for (const t of tokens) {
@@ -1396,6 +1447,23 @@
       t.rolls = [...new Set(t.rolls.map((id) => rollIds.get(id) || id))];
     }
     pruneTokenLabels(); pruneTokenRolls();
+  }
+  const cleanList = (arr, clean) => (Array.isArray(arr) ? arr : []).map(clean).filter(Boolean);
+  const cleanHitRule = (r) => (HIT_RULES.includes(r) ? r : 'touch');
+  // The board in a scene file, the autosave or a step of a replay. Load S.images first: a token whose
+  // picture is missing goes back to its letters.
+  function loadBoard(d) {
+    S.grid = cleanGrid(d.grid);
+    S.hitRule = cleanHitRule(d.hitRule);
+    S.tokens = cleanList(d.tokens, cleanToken);
+    for (const t of S.tokens) if (t.img && !S.images[t.img]) t.img = null;
+    S.templates = cleanList(d.templates, cleanTemplate);
+    S.notes = cleanList(d.notes, cleanNote);
+  }
+  function loadShown(d) {
+    S.showNames = !!d.showNames;
+    S.showLabels = d.showLabels !== false;
+    S.showNotes = d.showNotes !== false;
   }
   const importScene = queued(async (file) => {
     const data = await readAppFile(file);
@@ -1406,26 +1474,19 @@
       if (data.map && typeof data.map.image === 'string' && data.map.image.startsWith('data:image/')) {
         await setMap({ name: data.map.name || 'Map', blob: dataUrlToBlob(data.map.image), page: 1 }, { fit: false });
       }
-      S.grid = cleanGrid(data.grid);
       S.images = { ...S.images, ...cleanImages(data.images) };
-      S.tokens = (Array.isArray(data.tokens) ? data.tokens : []).map(cleanToken).filter(Boolean);
-      for (const t of S.tokens) if (t.img && !S.images[t.img]) t.img = null;
-      S.templates = (Array.isArray(data.templates) ? data.templates : []).map(cleanTemplate).filter(Boolean);
+      loadBoard(data); loadShown(data);
       const groups = cleanRollGroups(data.rollGroups);
-      adoptIds(S.tokens, mergeLabels(cleanLabels(data.labels)), mergeRolls(cleanSavedRolls(data.savedRolls, groups), groups));
-      S.hitRule = HIT_RULES.includes(data.hitRule) ? data.hitRule : 'touch';
-      S.showNames = !!data.showNames;
-      S.showLabels = data.showLabels !== false;
-      S.notes = (Array.isArray(data.notes) ? data.notes : []).map(cleanNote).filter(Boolean);
-      S.showNotes = data.showNotes !== false;
+      const rolls = mergeRolls(cleanSavedRolls(data.savedRolls, groups), groups, S.tokens);
+      adoptIds(S.tokens, mergeLabels(cleanLabels(data.labels)), rolls.ids);
       renderSavedRolls();
       selectedId = null; selectedTplId = null; selectedLblId = null;
       stopPlacing();
       undoStack.length = 0; redoStack.length = 0;
-      syncGridInputs(); updateUnits(); renderGrid(); renderMapInfo(); renderTemplates(); renderTokens(); fitMap();
-      renderTplList(); renderTplEditor(); renderNotes(); renderNoteList();
+      syncGridInputs(); updateUnits(); renderGrid(); renderMapInfo(); renderBoard(); fitMap();
+      renderNotes(); renderNoteList();
       await saveMap(); changed();
-      toast('Scene loaded');
+      if (rolls.full) toast(`Scene loaded, but ${rolls.full}`, 6000); else toast('Scene loaded');
     } catch (err) {
       console.error(err);
       toast('That scene file could not be loaded.', 4000, true);
@@ -1438,7 +1499,7 @@
     if (!data) return toast('That isn’t a soloabletable scene file.', 4000, true);
     if (data.kind === 'encounter') return toast('That’s a recorded encounter. Pick a scene file instead.', 4000, true);
     if (rp) return toast('Exit the replay first, then add characters.');
-    const all = (Array.isArray(data.tokens) ? data.tokens : []).map(cleanToken).filter(Boolean);
+    const all = cleanList(data.tokens, cleanToken);
     if (!all.length) return toast('There are no tokens in that scene file.', 4000, true);
     const key = (t) => t.name.trim().toLowerCase(), here = new Set(S.tokens.map(key));
     const added = all.filter((t) => !here.has(key(t))), already = all.filter((t) => here.has(key(t)));
@@ -1446,9 +1507,9 @@
     pushHistory();
     // only the labels and rolls these tokens use
     const uses = (k) => { const ids = new Set(added.flatMap((t) => t[k])); return (o) => ids.has(o.id); };
-    const groups = cleanRollGroups(data.rollGroups), rolls = cleanSavedRolls(data.savedRolls, groups).filter(uses('rolls'));
+    const groups = cleanRollGroups(data.rollGroups), theirs = cleanSavedRolls(data.savedRolls, groups).filter(uses('rolls'));
     const labelIds = mergeLabels(cleanLabels(data.labels).filter(uses('labels')));
-    const rollIds = mergeRolls(rolls, groups.filter((g) => rolls.some((r) => r.group === g.id)));
+    const rolls = mergeRolls(theirs, groups.filter((g) => theirs.some((r) => r.group === g.id)), added);
     const images = cleanImages(data.images), c = viewCenterCells();
     for (const t of added) {
       const spot = findFreeSpot(t.size, c.x, c.y, S.tokens);
@@ -1456,10 +1517,10 @@
       delete t.bubble; // what they said belongs to the other scene
       S.tokens.push(t);
     }
-    adoptIds(added, labelIds, rollIds);
-    editSnap = null; editPushed = false;
+    adoptIds(added, labelIds, rolls.ids);
+    endEdit();
     renderSavedRolls(); renderTokens(); changed();
-    toast(`Added ${nameList(added.map((t) => t.name))}${already.length ? `. Already on the map: ${nameList(already.map((t) => t.name))}` : ''}`, 4000);
+    toast(`Added ${nameList(added.map((t) => t.name))}${already.length ? `. Already on the map: ${nameList(already.map((t) => t.name))}` : ''}${rolls.full ? `. ${rolls.full}` : ''}`, rolls.full ? 6000 : 4000);
   });
 
   // ------------------------------------------------------------------ toast
@@ -1505,16 +1566,18 @@
     }
   }
   // Recompute which tokens are inside which templates. `override` = { id, x, y } for a token
-  // mid-drag, so it lights up where it will land.
-  function refreshHits(override = null, noPulse = false) {
+  // mid-drag, so it lights up where it will land. Says whether anything changed, for the lists that show it.
+  function updateHits(override = null, noPulse = false) {
     const prev = hits;
     hits = computeHits(override);
     for (const el of tokenLayer.children) applyHitStyle(el, noPulse ? null : prev);
     const sig = [...hits].map(([k, v]) => k + ':' + v.map((tp) => tp.id + tp.color + tp.name).join(',')).join('|');
-    if (sig !== hitSig) {
-      hitSig = sig;
-      renderTokenList(); renderTplList(); renderTplEditor();
-    }
+    if (sig === hitSig) return false;
+    hitSig = sig;
+    return true;
+  }
+  function refreshHits(override, noPulse) {
+    if (updateHits(override, noPulse)) { renderTokenList(); renderTplList(); renderTplEditor(); }
   }
   const hitsFor = (tplId) => S.tokens.filter((t) => (hits.get(t.id) || []).some((tp) => tp.id === tplId));
 
@@ -1655,22 +1718,15 @@
       if (tp.id === selectedTplId) li.className = 'on';
       const icon = tplIcon(tp.kind);
       icon.style.color = tp.color;
-      const nm = document.createElement('span');
-      nm.className = 'nm';
-      nm.textContent = tplTitle(tp);
+      const nm = mkEl('span', 'nm', tplTitle(tp));
       if (tp.name) {
-        const d = document.createElement('span');
-        d.className = 'sub';
-        d.textContent = ' · ' + describeTpl(tp);
+        const d = mkEl('span', 'sub', ' · ' + describeTpl(tp));
         nm.appendChild(d);
       }
       const n = hitsFor(tp.id).length;
-      const cnt = document.createElement('span');
-      cnt.className = 'hitcount' + (n ? ' some' : '');
-      cnt.textContent = n ? `${n} in` : 'empty';
+      const cnt = mkEl('span', 'hitcount' + (n ? ' some' : ''), n ? `${n} in` : 'empty');
       cnt.title = n ? hitsFor(tp.id).map((t) => t.name).join(', ') : 'No tokens inside';
-      const del = document.createElement('button');
-      del.className = 'icon-btn del';
+      const del = mkEl('button', 'icon-btn del');
       del.title = 'Remove template';
       del.setAttribute('aria-label', `Remove ${tplTitle(tp)}`);
       del.textContent = '×';
@@ -1701,12 +1757,10 @@
     const box = $('tplEdHits');
     box.replaceChildren();
     for (const t of inside) {
-      const b = document.createElement('button');
-      b.className = 'chip';
+      const b = mkEl('button', 'chip');
       b.dataset.id = t.id;
       b.title = 'Select ' + t.name;
-      const dot = document.createElement('span');
-      dot.className = 'dot';
+      const dot = mkEl('span', 'dot');
       paintSwatchLike(dot, t.color, t.img);
       b.append(dot, t.name);
       box.appendChild(b);
@@ -1714,17 +1768,18 @@
   }
 
   function selectTpl(id) {
-    if (id !== selectedTplId) { editSnap = null; editPushed = false; }
+    if (id !== selectedTplId) endEdit();
     if (id && selectedId) {
       selectedId = null;
-      for (const el of tokenLayer.children) el.classList.remove('selected');
-      renderTokenList(); renderEditor();
+      markSelected(); renderEditor();
     }
     selectedTplId = id;
     renderTemplates(); renderTplList(); renderTplEditor();
   }
   function templatesChanged() {
-    renderTemplates(); refreshHits(); renderTplList(); renderTplEditor(); changed();
+    renderTemplates();
+    if (updateHits()) renderTokenList();
+    renderTplList(); renderTplEditor(); changed();
   }
   function editTpl(fn) {
     const tp = tplById(selectedTplId);
@@ -1856,15 +1911,11 @@
     lib.replaceChildren();
     $('lblCount').textContent = S.labels.length ? `(${S.labels.length})` : '';
     if (!S.labels.length) {
-      const p = document.createElement('p');
-      p.className = 'none';
-      p.textContent = 'No labels yet. Create one below.';
+      const p = mkEl('p', 'none', 'No labels yet. Create one below.');
       lib.appendChild(p);
     }
     for (const lb of S.labels) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'lbl' + (lb.id === selectedLblId ? ' on' : '');
+      const b = mkEl('button', 'lbl' + (lb.id === selectedLblId ? ' on' : ''));
       b.dataset.id = lb.id;
       b.style.setProperty('--c', lb.color);
       b.style.setProperty('--ink', inkFor(lb.color));
@@ -1873,9 +1924,7 @@
       b.setAttribute('aria-label', `${lb.name}${n ? `, on ${n} token${n === 1 ? '' : 's'}` : ''}`);
       b.append(lb.name);
       if (n) {
-        const c = document.createElement('span');
-        c.className = 'n';
-        c.textContent = n;
+        const c = mkEl('span', 'n', n);
         b.appendChild(c);
       }
       lib.appendChild(b);
@@ -1895,7 +1944,7 @@
     $('lblEdClear').hidden = !n;
   }
   function selectLabel(id) {
-    if (id !== selectedLblId) { editSnap = null; editPushed = false; }
+    if (id !== selectedLblId) endEdit();
     selectedLblId = id;
     renderLabelLib();
   }
@@ -1981,8 +2030,7 @@
   // ------------------------------------------------------------------ labels: drag from the sidebar
   // Drop targets: a token (on the map, in the list, in the template card), the token card,
   // or an area template (on the map, in the list, its card) = every token inside it.
-  const lblGhost = document.createElement('div');
-  lblGhost.className = 'lbl-ghost';
+  const lblGhost = mkEl('div', 'lbl-ghost');
   lblGhost.hidden = true;
   let lastLblDragEnd = 0;
   function lblTargetAt(x, y) {
@@ -2304,32 +2352,26 @@
   const noteScale = () => clamp(Math.sqrt(S.view.z), 0.65, 1.6); // on-screen size of a map note at this zoom
 
   function noteBtn(cls, label) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = cls;
+    const b = mkEl('button', cls);
     b.title = label;
     b.setAttribute('aria-label', label);
     return b;
   }
   function buildNoteEl(n) {
     const id = n.id;
-    const el = document.createElement('div');
-    el.className = 'note';
+    const el = mkEl('div', 'note');
     el.dataset.id = id;
-    const bar = document.createElement('div');
-    bar.className = 'note-bar';
+    const bar = mkEl('div', 'note-bar');
     bar.title = 'Drag to move';
     const colorBtn = noteBtn('note-btn note-color', 'Note color');
     colorBtn.appendChild(document.createElement('span'));
-    const grip = document.createElement('span');
-    grip.className = 'note-grip';
+    const grip = mkEl('span', 'note-grip');
     const pin = noteBtn('note-btn note-pin', 'Pin to the screen');
     pin.innerHTML = PIN_SVG;
     const del = noteBtn('note-btn note-del', 'Delete note');
     del.textContent = '×';
     bar.append(colorBtn, grip, pin, del);
-    const menu = document.createElement('div');
-    menu.className = 'note-colors';
+    const menu = mkEl('div', 'note-colors');
     menu.hidden = true;
     for (const [name, c] of NOTE_COLORS) {
       const b = noteBtn('', name);
@@ -2341,22 +2383,18 @@
     pick.type = 'color';
     pick.title = 'Any other color';
     pick.setAttribute('aria-label', 'Any other color');
-    const custom = document.createElement('label');
-    custom.className = 'note-custom';
+    const custom = mkEl('label', 'note-custom');
     custom.append('Custom', pick);
     menu.appendChild(custom);
     // what you see when you're not typing: the note with its Markdown drawn
-    const view = document.createElement('div');
-    view.className = 'note-view';
+    const view = mkEl('div', 'note-view');
     view.tabIndex = 0;
     view.dataset.ph = 'Click to type…';
-    const ta = document.createElement('textarea');
-    ta.className = 'note-text';
+    const ta = mkEl('textarea', 'note-text');
     ta.placeholder = 'Type a note…\n\n# Heading\n**bold**  *italic*\n- list\n- [ ] checkbox';
     ta.maxLength = NOTE_TEXT_MAX;
     ta.setAttribute('aria-label', 'Note text');
-    const rs = document.createElement('div');
-    rs.className = 'note-resize';
+    const rs = mkEl('div', 'note-resize');
     rs.title = 'Drag to resize';
     el.append(bar, menu, view, ta, rs);
 
@@ -2378,9 +2416,9 @@
     pin.addEventListener('click', () => toggleNotePin(id));
     del.addEventListener('click', () => deleteNote(id));
     ta.addEventListener('pointerdown', () => bringNoteToFront(id));
-    ta.addEventListener('focus', () => { if (!editPushed) editSnap = snapshot(); });
+    ta.addEventListener('focus', startEdit);
     ta.addEventListener('blur', () => {
-      editPushed = false; editSnap = null;
+      endEdit();
       if (document.activeElement === ta) return; // only switched to another window: carry on when you're back
       const seen = ta.scrollTop / Math.max(1, ta.scrollHeight - ta.clientHeight);
       el.classList.remove('editing');
@@ -2471,24 +2509,20 @@
     for (const n of S.notes) {
       const li = document.createElement('li');
       li.dataset.id = n.id;
-      const sw = document.createElement('span');
-      sw.className = 'note-sw';
+      const sw = mkEl('span', 'note-sw');
       sw.style.setProperty('--c', n.color);
-      const nm = document.createElement('span');
-      nm.className = 'nm';
+      const nm = mkEl('span', 'nm');
       const first = noteTitle(n.text);
       nm.textContent = first || 'Empty note';
       if (!first) nm.classList.add('empty');
       li.append(sw, nm);
       if (n.pinned) {
-        const p = document.createElement('span');
-        p.className = 'note-pinned';
+        const p = mkEl('span', 'note-pinned');
         p.title = 'Pinned to the screen';
         p.innerHTML = PIN_SVG;
         li.appendChild(p);
       }
-      const del = document.createElement('button');
-      del.className = 'icon-btn del';
+      const del = mkEl('button', 'icon-btn del');
       del.title = 'Delete note';
       del.setAttribute('aria-label', `Delete note ${first}`);
       del.textContent = '×';
@@ -2680,17 +2714,12 @@
   const bubbleInput = (id) => { const el = bubbleEls.get(id); return el ? el.querySelector('.bubble-text') : null; };
 
   function buildBubbleEl(id) {
-    const el = document.createElement('div');
-    el.className = 'bubble';
+    const el = mkEl('div', 'bubble');
     el.dataset.id = id;
-    const box = document.createElement('div');
-    box.className = 'bubble-box';
-    const shape = document.createElement('div');
-    shape.className = 'bubble-shape';
-    const body = document.createElement('div');
-    body.className = 'bubble-body';
-    const txt = document.createElement('div');
-    txt.className = 'bubble-text';
+    const box = mkEl('div', 'bubble-box');
+    const shape = mkEl('div', 'bubble-shape');
+    const body = mkEl('div', 'bubble-body');
+    const txt = mkEl('div', 'bubble-text');
     txt.setAttribute('role', 'textbox');
     txt.setAttribute('aria-multiline', 'true');
     body.appendChild(txt);
@@ -2698,8 +2727,7 @@
     t1.className = 'bt bt1';
     t2.className = 'bt bt2';
     shape.append(body, t1, t2);
-    const tools = document.createElement('div');
-    tools.className = 'bubble-tools';
+    const tools = mkEl('div', 'bubble-tools');
     const kindBtn = noteBtn('bubble-btn bubble-kind', 'Make it a thought');
     const del = noteBtn('bubble-btn bubble-del', 'Remove bubble');
     del.textContent = '×';
@@ -2969,18 +2997,16 @@
     if (color) el.style.setProperty('--c', onDark(color)); else el.style.removeProperty('--c');
   }
   function fillRoll(el, r) { // a result card: what was rolled, the total, and each die
-    const mk = (cls, text) => { const d = document.createElement('div'); d.className = cls; d.textContent = text; return d; };
-    const total = mk('dr-total', String(rollTotal(r)));
-    const info = document.createElement('div');
-    info.className = 'dr-info';
-    if (r.name) info.append(mk('dr-label', r.name));
-    const what = mk('dr-name', rollName(r)), flair = rollFlair(r);
+    const total = mkEl('div', 'dr-total', String(rollTotal(r)));
+    const info = mkEl('div', 'dr-info');
+    if (r.name) info.append(mkEl('div', 'dr-label', r.name));
+    const what = mkEl('div', 'dr-name', rollName(r)), flair = rollFlair(r);
     if (flair) { // on the same line, so every card keeps the same shape
       const cls = r.dice[0] === 20 ? 'best' : 'worst';
       total.classList.add(cls);
       what.append(' ', mkEl('span', `dr-flair ${cls}`, flair));
     }
-    const row = mk('dr-dice', '');
+    const row = mkEl('div', 'dr-dice');
     for (const v of r.dice) row.append(mkEl('span', v === r.sides ? 'best' : v === 1 ? 'worst' : '', String(v)));
     if (r.mod) row.append(mkEl('b', '', modText(r.mod)));
     info.append(what, row);
@@ -3028,13 +3054,6 @@
   // sorted by label, so “Kren: …” rolls sit together (null: the ones in no group)
   const rollsIn = (group) => S.savedRolls.filter((r) => (r.group || null) === group).sort(byLabel);
   const ICON_EDIT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-4.5L16.5 4 20 7.5 8.5 19ZM14 6.5 17.5 10"/></svg>';
-  function mkEl(tag, cls, text) {
-    const el = document.createElement(tag);
-    if (tag === 'button') el.type = 'button';
-    if (cls) el.className = cls;
-    if (text != null) el.textContent = text;
-    return el;
-  }
   function editBtn(title, name) {
     const b = mkEl('button', 'icon-btn sr-edit');
     b.title = title;
@@ -3256,15 +3275,12 @@
   }
   function bindDice() {
     for (const sides of Object.keys(DICE)) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'die';
+      const b = mkEl('button', 'die');
       b.dataset.sides = sides;
       b.innerHTML = `${dieIcon(sides)}<span></span>`;
       b.addEventListener('click', () => roll({ n: countIn('diceN'), sides: +sides, mod: modIn('diceMod') }));
       $('diceBtns').appendChild(b);
-      const p = document.createElement('button');
-      p.type = 'button';
+      const p = mkEl('button');
       p.dataset.sides = sides;
       p.setAttribute('role', 'radio');
       p.innerHTML = dieIcon(sides);
@@ -3633,31 +3649,25 @@
       toast('Could not save the encounter file.', 4000, true);
     }
   }
+  // Rows that are already there stay: a new move only adds its own.
   function renderMoveList(ol, steps, startLine) {
-    const mk = (i, lines) => {
-      const li = document.createElement('li');
-      li.dataset.i = i;
-      const n = document.createElement('span');
-      n.className = 'mv-n';
-      n.textContent = String(i);
-      const body = document.createElement('div');
-      body.className = 'mv-body';
-      for (const l of lines.slice(0, 4)) {
-        const d = document.createElement('div');
-        d.textContent = l;
-        body.appendChild(d);
-      }
+    const rows = [startLine, ...steps], have = ol.children;
+    let same = 0;
+    while (same < rows.length && same < have.length && have[same].row === rows[same]) same++;
+    while (have.length > same) ol.lastChild.remove();
+    ol.append(...rows.slice(same).map((row, k) => {
+      const li = mkEl('li'), body = mkEl('div', 'mv-body'), lines = row === startLine ? [row] : row.desc;
+      li.row = row;
+      li.dataset.i = same + k;
+      for (const l of lines.slice(0, 4)) body.append(mkEl('div', '', l));
       if (lines.length > 4) {
-        const d = document.createElement('div');
-        d.className = 'more';
-        d.textContent = `+${lines.length - 4} more`;
-        d.title = lines.slice(4).join('\n');
-        body.appendChild(d);
+        const more = mkEl('div', 'more', `+${lines.length - 4} more`);
+        more.title = lines.slice(4).join('\n');
+        body.append(more);
       }
-      li.append(n, body);
+      li.append(mkEl('span', 'mv-n', String(same + k)), body);
       return li;
-    };
-    ol.replaceChildren(mk(0, [startLine]), ...steps.map((s, k) => mk(k + 1, s.desc)));
+    }));
   }
   function renderRecUI() {
     const on = !!rec;
@@ -3784,13 +3794,8 @@
     } else if (fit) fitMap();
     const forward = i === rp.i + 1; // one step forward: new tokens pop in, hit rings pulse
     rp.i = i;
-    S.grid = cleanGrid(st.grid);
-    S.hitRule = HIT_RULES.includes(st.hitRule) ? st.hitRule : 'touch';
     S.labels = cleanLabels(st.labels);
-    S.tokens = (Array.isArray(st.tokens) ? st.tokens : []).map(cleanToken).filter(Boolean);
-    for (const t of S.tokens) if (t.img && !S.images[t.img]) t.img = null;
-    S.templates = (Array.isArray(st.templates) ? st.templates : []).map(cleanTemplate).filter(Boolean);
-    S.notes = (Array.isArray(st.notes) ? st.notes : []).map(cleanNote).filter(Boolean);
+    loadBoard(st);
     renderGrid(); updateUnits(); renderTemplates();
     syncReplayTokens(forward);
     renderBubbles(forward);
@@ -3828,8 +3833,7 @@
       }
     }
     for (const [id, el] of have) if (!keep.has(id)) el.remove();
-    world.classList.toggle('hide-names', !S.showNames);
-    world.classList.toggle('hide-labels', !S.showLabels);
+    applyShown();
   }
   // where moved tokens came from, and where removed ones were
   function drawReplayTrail() {
@@ -3870,11 +3874,9 @@
     scrub.value = String(i);
     const lines = i === 0 ? [startSummary()] : rp.steps[i - 1].desc;
     const desc = $('rpDesc');
-    desc.replaceChildren(...lines.slice(0, 3).map((l) => { const d = document.createElement('div'); d.textContent = l; return d; }));
+    desc.replaceChildren(...lines.slice(0, 3).map((l) => mkEl('div', '', l)));
     if (lines.length > 3) {
-      const d = document.createElement('div');
-      d.className = 'more';
-      d.textContent = `+${lines.length - 3} more (see the list in the sidebar)`;
+      const d = mkEl('div', 'more', `+${lines.length - 3} more (see the list in the sidebar)`);
       desc.appendChild(d);
     }
     $('rpPlay').classList.toggle('playing', rp.playing);
@@ -3924,7 +3926,7 @@
     applyView();
     tokenLayer.replaceChildren();
     syncGridInputs(); updateUnits(); renderGrid(); renderMapInfo();
-    renderTemplates(); renderTokens(); renderTplList(); renderTplEditor(); renderNotes(); renderNoteList();
+    renderBoard(); renderNotes(); renderNoteList();
     toast('Back to your own map');
   }
 
@@ -4091,7 +4093,9 @@
       cancelFrame();
       const tp = tplById(d.id);
       if (tp && d.kind === 'tpl-rotate' && d.moved) tplAngle = tp.angle; // next cone/line starts aimed the same way
-      renderTemplates(); refreshHits(); renderTplList(); renderTplEditor();
+      renderTemplates();
+      if (updateHits()) renderTokenList();
+      renderTplList(); renderTplEditor();
       if (d.placed) {
         changed();
         if (!placedTipShown) { placedTipShown = true; toast('Selected template: drag to move · white handle aims · Delete removes', 3200); }
@@ -4190,9 +4194,7 @@
   function buildSwatches(container, onPick, colors = SWATCHES) {
     container.replaceChildren();
     for (const c of colors) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'swatch';
+      const b = mkEl('button', 'swatch');
       b.style.setProperty('--c', c);
       b.dataset.color = c;
       b.title = c;
@@ -4226,70 +4228,57 @@
   }
 
   function bindUI() {
-    // map
-    $('loadMapBtn').addEventListener('click', () => $('mapInput').click());
-    $('emptyLoadBtn').addEventListener('click', () => $('mapInput').click());
-    $('mapInput').addEventListener('change', (e) => {
-      const f = e.target.files[0];
-      e.target.value = '';
-      if (f) handleFile(f);
-    });
+    bindMap(); bindGrid(); bindAddTokens(); bindTokenList(); bindLabels(); bindLabelCard(); bindTokenCard();
+    bindAreas(); bindAreaCard(); bindNotes(); bindDice(); bindRecording(); bindReplay(); bindScene();
+    bindView(); bindPointer(); bindKeys(); bindDrop(); bindPaste(); bindLeaving();
+  }
+  function bindMap() {
+    onPick('mapInput', ['loadMapBtn', 'emptyLoadBtn'], handleFile);
     $('pdfPage').addEventListener('change', (e) => changePdfPage(parseInt(e.target.value, 10)));
     $('blankBtn').addEventListener('click', createBlank);
-
-    // grid
-    const gridNum = (id, key, min) => $(id).addEventListener('input', (e) => {
+  }
+  function bindGrid() {
+    const linesChanged = () => { renderGrid(); changed(); }; // only how the lines look: nothing moves
+    const gridNum = (id, key, min, then = gridChanged) => $(id).addEventListener('input', (e) => {
       const v = num(e.target.value, NaN);
       if (!Number.isFinite(v) || (min != null && v < min)) return;
       S.grid[key] = v;
-      gridChanged();
+      then();
     });
     gridNum('gridSize', 'size', 2);
     gridNum('gridOffX', 'offX');
     gridNum('gridOffY', 'offY');
-    gridNum('gridOpacity', 'opacity', 0);
-    gridNum('gridWidth', 'width', 0.1);
+    gridNum('gridOpacity', 'opacity', 0, linesChanged);
+    gridNum('gridWidth', 'width', 0.1, linesChanged);
     gridNum('gridFeet', 'feet', 0);
-    $('gridColor').addEventListener('input', (e) => { S.grid.color = e.target.value; renderGrid(); changed(); });
-    $('gridShow').addEventListener('change', (e) => { S.grid.show = e.target.checked; renderGrid(); changed(); });
+    $('gridColor').addEventListener('input', (e) => { S.grid.color = e.target.value; linesChanged(); });
+    $('gridShow').addEventListener('change', (e) => { S.grid.show = e.target.checked; linesChanged(); });
     $('gridSnap').addEventListener('change', (e) => { S.grid.snap = e.target.checked; changed(); });
     $('gridDiag').addEventListener('change', (e) => { S.grid.diag = e.target.value; changed(); });
     $('calibBtn').addEventListener('click', () => (calibrating ? stopCalibrate() : startCalibrate()));
     $('calibN').addEventListener('input', syncCalibHint);
     for (const [type, g] of Object.entries(GRID_TYPES)) {
-      const b = document.createElement('button');
-      b.type = 'button';
+      const b = mkEl('button');
       b.dataset.type = type;
       b.setAttribute('role', 'radio');
       b.innerHTML = `<svg class="tpl-icon" viewBox="0 0 16 16" aria-hidden="true">${g.icon}</svg>${g.label}`;
       b.addEventListener('click', () => setGridType(type));
       $('gridType').appendChild(b);
     }
-
-    // add tokens
+  }
+  function bindAddTokens() {
     addSwatches = buildSwatches($('addSwatches'), (c) => { addColor = c; addSwatches.set(c); updateAddPreview(); });
     addSwatches.set(addColor);
     fillSizeSelect($('addSize'), 1);
-    $('addPicBtn').addEventListener('click', () => $('addPicInput').click());
-    $('addPicInput').addEventListener('change', async (e) => {
-      const f = e.target.files[0];
-      e.target.value = '';
-      if (!f) return;
-      try { addImg = await imageFileToToken(f); updateAddPreview(); } catch (err) { toast(err.message, 4000, true); }
-    });
+    onPick('addPicInput', ['addPicBtn'], (f) => withPicture(f, (data) => { addImg = data; updateAddPreview(); }));
     $('addPicClear').addEventListener('click', () => { addImg = null; updateAddPreview(); });
     $('addBtn').addEventListener('click', addTokens);
-    $('addFileBtn').addEventListener('click', () => $('addFileInput').click());
-    $('addFileInput').addEventListener('change', (e) => {
-      const f = e.target.files[0];
-      e.target.value = '';
-      if (f) addCharacters(f);
-    });
+    onPick('addFileInput', ['addFileBtn'], addCharacters);
     $('addName').addEventListener('keydown', (e) => { if (e.key === 'Enter') addTokens(); });
     $('addCount').addEventListener('keydown', (e) => { if (e.key === 'Enter') addTokens(); });
     updateAddPreview();
-
-    // token list
+  }
+  function bindTokenList() {
     $('tokenList').addEventListener('click', (e) => {
       const li = e.target.closest('li[data-id]');
       if (!li) return;
@@ -4298,11 +4287,7 @@
       select(t.id);
       centerOn(t);
     });
-    $('showNames').addEventListener('change', (e) => {
-      S.showNames = e.target.checked;
-      world.classList.toggle('hide-names', !S.showNames);
-      changed();
-    });
+    $('showNames').addEventListener('change', (e) => setShown('showNames', e.target.checked));
     $('clearTokensBtn').addEventListener('click', () => {
       if (!S.tokens.length) return;
       if (!confirm(`Remove all ${S.tokens.length} tokens from the map? (Ctrl+Z can bring them back.)`)) return;
@@ -4311,19 +4296,15 @@
       selectedId = null;
       renderTokens(); changed();
     });
-
-    // labels: library
+  }
+  function bindLabels() {
     document.body.appendChild(lblGhost);
     $('lblNewColor').value = lblNewColor;
     $('lblNewColor').addEventListener('input', (e) => { lblNewColor = e.target.value; });
     $('lblNewBtn').addEventListener('click', addLabel);
     $('lblNewName').addEventListener('keydown', (e) => { if (e.key === 'Enter') addLabel(); });
     $('lblCommonBtn').addEventListener('click', addCommonLabels);
-    $('showLabels').addEventListener('change', (e) => {
-      S.showLabels = e.target.checked;
-      world.classList.toggle('hide-labels', !S.showLabels);
-      changed();
-    });
+    $('showLabels').addEventListener('change', (e) => setShown('showLabels', e.target.checked));
     const lib = $('lblLib');
     lib.addEventListener('pointerdown', (e) => {
       const chip = e.target.closest('.lbl[data-id]');
@@ -4341,11 +4322,9 @@
       if (!chip || performance.now() - lastLblDragEnd < 300) return;
       selectLabel(chip.dataset.id === selectedLblId ? null : chip.dataset.id);
     });
-
-    // labels: edit the selected one
-    const lblEdit = $('lblEdit');
-    lblEdit.addEventListener('focusin', () => { if (!editPushed) editSnap = snapshot(); });
-    lblEdit.addEventListener('focusout', () => { editPushed = false; editSnap = null; });
+  }
+  function bindLabelCard() {
+    groupEdits($('lblEdit'));
     lblEdSwatches = buildSwatches($('lblEdSwatches'), (c) => editLabel((lb) => { lb.color = c; }));
     $('lblEdName').addEventListener('input', (e) => {
       const v = e.target.value.trim().slice(0, 30);
@@ -4356,10 +4335,9 @@
     $('lblEdClear').addEventListener('click', () => clearLabelEverywhere(selectedLblId));
     $('lblEdDel').addEventListener('click', () => deleteLabel(selectedLblId));
     $('lblEdClose').addEventListener('click', () => selectLabel(null));
-
-    // editor
-    editor.addEventListener('focusin', () => { if (!editPushed) editSnap = snapshot(); });
-    editor.addEventListener('focusout', () => { editPushed = false; editSnap = null; });
+  }
+  function bindTokenCard() {
+    groupEdits(editor);
     edSwatches = buildSwatches($('edSwatches'), (c) => editSelected((t) => { t.color = c; }));
     fillSizeSelect($('edSize'), 1);
     $('edName').addEventListener('input', (e) => editSelected((t) => { t.name = e.target.value.slice(0, 40) || ' '; }));
@@ -4377,18 +4355,7 @@
       if (S.grid.snap) ({ x, y } = snapCells(x, y, ns));
       t.x = x; t.y = y;
     }));
-    $('edPicBtn').addEventListener('click', () => $('edPicInput').click());
-    $('edPicInput').addEventListener('change', async (e) => {
-      const f = e.target.files[0];
-      e.target.value = '';
-      if (!f) return;
-      try {
-        const data = await imageFileToToken(f);
-        pushHistory();
-        editPushed = true;
-        editSelected((t) => { t.img = registerImage(data); });
-      } catch (err) { toast(err.message, 4000, true); }
-    });
+    onPick('edPicInput', ['edPicBtn'], (f) => withPicture(f, setSelectedPicture));
     $('edPicClear').addEventListener('click', () => editSelected((t) => { t.img = null; }));
     $('edAddLabel').addEventListener('change', (e) => {
       const id = e.target.value;
@@ -4421,12 +4388,11 @@
     $('edFront').addEventListener('click', () => { if (selectedId) bringToFront(selectedId); });
     $('edDel').addEventListener('click', () => { if (selectedId) deleteToken(selectedId); });
     $('edClose').addEventListener('click', () => select(null));
-
-    // area templates: panel
+  }
+  function bindAreas() {
     const shapes = $('tplShapes');
     for (const [kind, def] of Object.entries(TPL_KINDS)) {
-      const b = document.createElement('button');
-      b.type = 'button';
+      const b = mkEl('button');
       b.dataset.kind = kind;
       b.setAttribute('role', 'radio');
       b.append(tplIcon(kind), def.label);
@@ -4458,8 +4424,8 @@
       centerOnTpl(tplById(li.dataset.id));
     });
     $('hitRule').addEventListener('change', (e) => {
-      S.hitRule = HIT_RULES.includes(e.target.value) ? e.target.value : 'touch';
-      refreshHits(); renderTplList(); renderTplEditor(); changed();
+      S.hitRule = cleanHitRule(e.target.value);
+      templatesChanged();
     });
     $('clearTplBtn').addEventListener('click', () => {
       if (!S.templates.length) return;
@@ -4472,10 +4438,9 @@
     viewport.addEventListener('pointerleave', () => {
       if (placing && preview) { preview = null; renderTemplates(); refreshHits(); }
     });
-
-    // area templates: editor card
-    tplEditor.addEventListener('focusin', () => { if (!editPushed) editSnap = snapshot(); });
-    tplEditor.addEventListener('focusout', () => { editPushed = false; editSnap = null; });
+  }
+  function bindAreaCard() {
+    groupEdits(tplEditor);
     $('tplEdKind').replaceChildren(...Object.entries(TPL_KINDS).map(([k, d]) => new Option(d.label, k)));
     $('tplEdKind').addEventListener('change', (e) => editTpl((tp) => { tp.kind = e.target.value; }));
     $('tplEdName').addEventListener('input', (e) => editTpl((tp) => { tp.name = e.target.value.slice(0, 40); }));
@@ -4498,8 +4463,8 @@
     $('tplEdDup').addEventListener('click', duplicateTemplate);
     $('tplEdDel').addEventListener('click', () => { if (selectedTplId) deleteTemplate(selectedTplId); });
     $('tplEdClose').addEventListener('click', () => selectTpl(null));
-
-    // sticky notes
+  }
+  function bindNotes() {
     const noteSw = $('noteSwatches');
     for (const [name, c] of NOTE_COLORS) {
       const b = noteBtn('note-swatch', `${name} note`);
@@ -4514,8 +4479,7 @@
     notePick.title = 'Any other color';
     notePick.setAttribute('aria-label', 'Any other color for new notes');
     notePick.addEventListener('input', () => pickNoteColor(notePick.value));
-    const noteCustom = document.createElement('label');
-    noteCustom.className = 'note-custom';
+    const noteCustom = mkEl('label', 'note-custom');
     noteCustom.append('Custom', notePick);
     noteSw.appendChild(noteCustom);
     function pickNoteColor(c) {
@@ -4526,13 +4490,13 @@
     pickNoteColor(noteColor);
     $('noteAddBtn').addEventListener('click', () => addNote());
     $('noteHudBtn').addEventListener('click', () => { if (!rp) addNote(); });
-    $('showNotes').addEventListener('change', (e) => { S.showNotes = e.target.checked; renderNotes(); changed(); });
+    $('showNotes').addEventListener('change', (e) => setShown('showNotes', e.target.checked));
     $('noteList').addEventListener('click', (e) => {
       const li = e.target.closest('li[data-id]');
       if (!li) return;
       if (e.target.closest('.del')) return deleteNote(li.dataset.id);
       const n = noteById(li.dataset.id);
-      if (!S.showNotes) { S.showNotes = true; $('showNotes').checked = true; renderNotes(); changed(); }
+      if (!S.showNotes) setShown('showNotes', true);
       centerOnNote(n); flashNote(n.id);
       if (n.text.trim()) noteEls.get(n.id).querySelector('.note-view').focus({ preventScroll: true }); // Enter starts typing
       else focusNote(n.id);
@@ -4559,10 +4523,8 @@
     window.addEventListener('resize', renderNotes); // keep pinned notes on screen
     // typing in a note near the edge must never scroll the map container itself
     for (const el of [viewport, noteHud]) el.addEventListener('scroll', () => { el.scrollLeft = 0; el.scrollTop = 0; });
-
-    bindDice();
-
-    // encounter recording
+  }
+  function bindRecording() {
     $('recStartBtn').addEventListener('click', startRecording);
     $('recStopBtn').addEventListener('click', () => stopRecording());
     $('recPillStop').addEventListener('click', () => stopRecording());
@@ -4573,10 +4535,9 @@
       lastRec = null;
       renderRecUI(); saveRecNow();
     });
-    $('recOpenBtn').addEventListener('click', () => $('importInput').click());
     document.addEventListener('focusout', () => { if (rec) setTimeout(recordSoon, 0); }); // finished typing in a field
-
-    // replay controls
+  }
+  function bindReplay() {
     const rpBtn = (id, fn) => $(id).addEventListener('click', (e) => { e.currentTarget.blur(); fn(); });
     rpBtn('rpFirst', () => rpGo(0));
     rpBtn('rpPrev', () => rpGo(rp.i - 1));
@@ -4592,25 +4553,20 @@
       const li = e.target.closest('li[data-i]');
       if (li) rpGo(+li.dataset.i);
     });
-
-    // scene
+  }
+  function bindScene() {
     $('exportBtn').addEventListener('click', exportScene);
-    $('importBtn').addEventListener('click', () => $('importInput').click());
-    $('importInput').addEventListener('change', (e) => {
-      const f = e.target.files[0];
-      e.target.value = '';
-      if (f) importScene(f);
-    });
-
-    // view / hud
+    onPick('importInput', ['importBtn', 'recOpenBtn'], importScene);
+  }
+  function bindView() {
     $('zoomIn').addEventListener('click', () => zoomCenter(S.view.z * 1.25));
     $('zoomOut').addEventListener('click', () => zoomCenter(S.view.z / 1.25));
     $('zoomReset').addEventListener('click', () => zoomCenter(1));
     $('fitBtn').addEventListener('click', fitMap);
     $('collapseBtn').addEventListener('click', () => toggleSidebar(true));
     $('expandBtn').addEventListener('click', () => toggleSidebar(false));
-
-    // pointer + wheel
+  }
+  function bindPointer() {
     viewport.addEventListener('pointerdown', onPointerDown);
     viewport.addEventListener('pointermove', onPointerMove);
     viewport.addEventListener('pointerup', onPointerUp);
@@ -4625,22 +4581,22 @@
       if (e.deltaMode === 1) dy *= 33; else if (e.deltaMode === 2) dy *= 400;
       zoomAt(e.clientX, e.clientY, S.view.z * Math.exp(-clamp(dy, -300, 300) * 0.0015));
     }, { passive: false });
-
-    // keyboard
+  }
+  function bindKeys() {
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', (e) => {
       if (e.key === 'Alt') e.preventDefault();
       if (e.key === ' ') { spaceDown = false; viewport.classList.remove('space'); }
     });
     window.addEventListener('blur', () => { spaceDown = false; viewport.classList.remove('space'); });
-
-    // drag & drop files (map, scene, or a picture onto a token)
+  }
+  function bindDrop() { // map, scene, or a picture onto a token
     const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
     let dragDepth = 0;
     window.addEventListener('dragenter', (e) => { if (hasFiles(e)) { e.preventDefault(); dragDepth++; dropOverlay.classList.add('show'); } });
     window.addEventListener('dragover', (e) => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
     window.addEventListener('dragleave', () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) dropOverlay.classList.remove('show'); });
-    window.addEventListener('drop', async (e) => {
+    window.addEventListener('drop', (e) => {
       if (!hasFiles(e)) return;
       e.preventDefault();
       dragDepth = 0;
@@ -4650,19 +4606,15 @@
       const under = document.elementFromPoint(e.clientX, e.clientY);
       const tokEl = under && under.closest('.token');
       if (tokEl && isImage(file)) {
-        try {
-          const data = await imageFileToToken(file);
+        withPicture(file, (data) => {
           select(tokEl.dataset.id);
-          pushHistory(); editPushed = true;
-          editSelected((t) => { t.img = registerImage(data); });
+          setSelectedPicture(data);
           toast('Token picture set');
-        } catch (err) { toast(err.message, 4000, true); }
-        return;
-      }
-      handleFile(file);
+        });
+      } else handleFile(file);
     });
-
-    // paste an image as the map
+  }
+  function bindPaste() { // an image becomes the map
     window.addEventListener('paste', (e) => {
       if (isTyping(e.target) || rp) return;
       const item = Array.from((e.clipboardData && e.clipboardData.items) || []).find((i) => i.kind === 'file' && i.type.startsWith('image/'));
@@ -4671,8 +4623,8 @@
       const f = item.getAsFile();
       loadMapFile(new File([f], 'Pasted image', { type: f.type }));
     });
-
-    // flush autosave (and any recording) when leaving
+  }
+  function bindLeaving() { // flush autosave (and any recording) when leaving
     const flush = () => { if (rec) { recordCommit(true); saveRecNow(); } else saveState(); };
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
     window.addEventListener('pagehide', flush);
@@ -4734,8 +4686,7 @@
         else toggleDice(false);
         break;
       case 'l': case 'L':
-        S.showLabels = !S.showLabels; $('showLabels').checked = S.showLabels;
-        world.classList.toggle('hide-labels', !S.showLabels); changed();
+        setShown('showLabels', !S.showLabels);
         break;
       case 't': case 'T':
         if (placing) stopPlacing(); else startPlacing();
@@ -4749,8 +4700,7 @@
         S.grid.show = !S.grid.show; $('gridShow').checked = S.grid.show; renderGrid(); changed();
         break;
       case 'n': case 'N':
-        S.showNames = !S.showNames; $('showNames').checked = S.showNames;
-        world.classList.toggle('hide-names', !S.showNames); changed();
+        setShown('showNames', !S.showNames);
         break;
       case '+': case '=': zoomCenter(S.view.z * 1.25); break;
       case '-': case '_': zoomCenter(S.view.z / 1.25); break;
@@ -4772,17 +4722,10 @@
       storageFailed(err);
     }
     if (st) {
-      S.grid = cleanGrid(st.grid);
       S.images = cleanImages(st.images);
-      S.tokens = (Array.isArray(st.tokens) ? st.tokens : []).map(cleanToken).filter(Boolean);
-      S.templates = (Array.isArray(st.templates) ? st.templates : []).map(cleanTemplate).filter(Boolean);
+      loadBoard(st); loadShown(st);
       S.labels = cleanLabels(st.labels);
       pruneTokenLabels();
-      S.hitRule = HIT_RULES.includes(st.hitRule) ? st.hitRule : 'touch';
-      S.showNames = !!st.showNames;
-      S.showLabels = st.showLabels !== false;
-      S.notes = (Array.isArray(st.notes) ? st.notes : []).map(cleanNote).filter(Boolean);
-      S.showNotes = st.showNotes !== false;
       S.rollGroups = cleanRollGroups(st.rollGroups);
       S.savedRolls = cleanSavedRolls(st.savedRolls, S.rollGroups);
       pruneTokenRolls();
@@ -4799,9 +4742,7 @@
     renderMapInfo();
     renderGrid();
     updateUnits();
-    renderTemplates();
-    renderTokens();
-    renderTplList();
+    renderBoard();
     if (!st || !st.view || !S.map) fitMap(); else applyView();
     renderNotes(); renderNoteList();
     await loadRecording();
