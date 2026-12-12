@@ -20,13 +20,21 @@
 
   const SWATCHES = ['#3b82f6', '#22c55e', '#a855f7', '#14b8a6', '#ec4899', '#ef4444', '#f97316', '#eab308', '#8b5a2b', '#64748b', '#f5f5f4', '#1f2937'];
   const SIZES = [
-    { v: 0.5, label: '½ square (Tiny)' },
-    { v: 1, label: '1×1 (Medium)' },
-    { v: 2, label: '2×2 (Large)' },
-    { v: 3, label: '3×3 (Huge)' },
-    { v: 4, label: '4×4 (Gargantuan)' },
+    { v: 0.5, label: '½ square (Tiny)', hex: '½ hex (Tiny)' },
+    { v: 1, label: '1×1 (Medium)', hex: '1 hex (Medium)' },
+    { v: 2, label: '2×2 (Large)', hex: '3 hexes (Large)' },
+    { v: 3, label: '3×3 (Huge)', hex: '7 hexes (Huge)' },
+    { v: 4, label: '4×4 (Gargantuan)', hex: '12 hexes (Gargantuan)' },
   ];
-  const DEFAULT_GRID = { show: true, size: 70, offX: 0, offY: 0, color: '#000000', opacity: 0.45, width: 1, snap: true, feet: 5, diag: 'equal' };
+  const sizeLabel = (v) => { const s = SIZES.find((o) => o.v === v); return s ? (isHex() ? s.hex : s.label) : 'a new size'; };
+  // Grid shapes. 'hex' has pointed tops (hexes side by side in rows), 'hexflat' has flat tops (stacked in columns).
+  const GRID_TYPES = {
+    __proto__: null, // looked up with names read from files: only these may match
+    square: { label: 'Squares', name: 'squares', icon: '<rect x="2.5" y="2.5" width="11" height="11"/>' },
+    hex: { label: 'Hex, pointed', name: 'pointed-top hexes', icon: '<path d="M8 1.2 13.9 4.6v6.8L8 14.8 2.1 11.4V4.6Z"/>' },
+    hexflat: { label: 'Hex, flat', name: 'flat-top hexes', icon: '<path d="M1.2 8 4.6 2.1h6.8L14.8 8l-3.4 5.9H4.6Z"/>' },
+  };
+  const DEFAULT_GRID = { type: 'square', show: true, size: 70, offX: 0, offY: 0, color: '#000000', opacity: 0.45, width: 1, snap: true, feet: 5, diag: 'equal' };
 
   // Area-of-effect template shapes. Sizes are in feet (or squares when feet per square is 0).
   const TPL_KINDS = {
@@ -64,20 +72,28 @@
   const LABEL_CYCLE = ['#22c55e', '#3b82f6', '#a855f7', '#f97316', '#ec4899', '#14b8a6', '#eab308', '#ef4444', '#64748b', '#8b5a2b'];
 
   // Sticky notes: paper colours, and size limits (in px at 100% zoom)
-  const NOTE_COLORS = [['Yellow', '#fef08a'], ['Orange', '#fed7aa'], ['Pink', '#fbcfe8'], ['Purple', '#ddd6fe'], ['Blue', '#bfdbfe'], ['Green', '#bbf7d0'], ['Gray', '#e5e7eb']];
-  const NOTE_MIN_W = 120, NOTE_MIN_H = 70, NOTE_MAX = 640;
+  const NOTE_COLORS = [ // seven hues across: soft, bright, dark (text turns light on the dark ones)
+    ['Yellow', '#fef08a'], ['Orange', '#fed7aa'], ['Pink', '#fbcfe8'], ['Purple', '#ddd6fe'], ['Blue', '#bfdbfe'], ['Green', '#bbf7d0'], ['Gray', '#e5e7eb'],
+    ['Gold', '#fbbf24'], ['Tangerine', '#fb923c'], ['Rose', '#fb7185'], ['Violet', '#a78bfa'], ['Azure', '#38bdf8'], ['Mint', '#34d399'], ['White', '#ffffff'],
+    ['Brown', '#78350f'], ['Rust', '#9a3412'], ['Crimson', '#9f1239'], ['Plum', '#5b21b6'], ['Navy', '#1e3a8a'], ['Forest', '#14532d'], ['Charcoal', '#1f2937'],
+  ];
+  // notes can be as big as you like: the upper limits only catch nonsense in damaged files
+  const NOTE_MIN_W = 120, NOTE_MIN_H = 70, NOTE_MAX = 20000, NOTE_TEXT_MAX = 100000;
 
   // ------------------------------------------------------------------ state
   // Token and template positions are stored in grid squares relative to the grid origin,
-  // so re-calibrating the grid keeps them sitting in "their" squares.
+  // so re-calibrating the grid keeps them sitting in "their" squares. On a hex grid the same
+  // numbers are used: 1 is the width of a hex, so neighbouring hexes are exactly 1 apart.
   const S = {
     map: null,               // { name, blob, url, width, height, pdfBlob, page, pageCount }
     grid: { ...DEFAULT_GRID },
-    tokens: [],              // { id, name, color, size, img, x, y, labels: [labelId], bubble?: { kind: 'speech'|'thought', text } }
+    tokens: [],              // { id, name, color, size, img, x, y, labels: [labelId], rolls: [savedRollId], bubble?: { kind: 'speech'|'thought', text } }
     templates: [],           // { id, kind, name, color, x, y, angle, r, t, l, w }
     labels: [],              // label library: { id, name, color }
     notes: [],               // sticky notes: { id, text, color, x, y, w, h, pinned }
                              //   on the map: x/y in grid squares; pinned: x/y in screen px from the viewport's corner
+    savedRolls: [],          // labeled dice rolls to roll again with one click: { id, name, n, sides, mod, color: '#hex'|null, group: groupId|null }
+    rollGroups: [],          // named groups of saved rolls: { id, name, closed }
     hitRule: 'touch',        // when a token counts as inside a template
     images: {},              // imgId -> data URL (kept out of tokens so undo snapshots stay small)
     view: { x: 0, y: 0, z: 1 },
@@ -107,7 +123,7 @@
   // ------------------------------------------------------------------ elements
   const viewport = $('viewport'), world = $('world'), mapImg = $('mapImg');
   const gridSvg = $('gridSvg'), gridPath = $('gridPath');
-  const guideSvg = $('guideSvg'), moveLine = $('moveLine');
+  const guideSvg = $('guideSvg'), moveLine = $('moveLine'), hexGhost = $('hexGhost');
   const tokenLayer = $('tokenLayer');
   const tplSvg = $('tplSvg'), tplTopSvg = $('tplTopSvg');
   const originGhost = $('originGhost'), snapGhost = $('snapGhost'), moveLabel = $('moveLabel'), calibRect = $('calibRect');
@@ -160,7 +176,7 @@
   }
   function stateRecord() {
     return {
-      v: 1, grid: S.grid, tokens: S.tokens, templates: S.templates, labels: S.labels, notes: S.notes, hitRule: S.hitRule,
+      v: 1, grid: S.grid, tokens: S.tokens, templates: S.templates, labels: S.labels, notes: S.notes, savedRolls: S.savedRolls, rollGroups: S.rollGroups, hitRule: S.hitRule,
       images: usedImages(), view: S.view, showNames: S.showNames, showLabels: S.showLabels, showNotes: S.showNotes,
     };
   }
@@ -179,7 +195,7 @@
 
   // ------------------------------------------------------------------ undo / redo (tokens + templates + labels)
   const undoStack = [], redoStack = [];
-  const snapshot = () => JSON.stringify({ tokens: S.tokens, templates: S.templates, labels: S.labels, notes: S.notes });
+  const snapshot = () => JSON.stringify({ tokens: S.tokens, templates: S.templates, labels: S.labels, notes: S.notes, savedRolls: S.savedRolls, rollGroups: S.rollGroups, gridType: S.grid.type });
   function pushHistory(snap = snapshot()) {
     if (undoStack[undoStack.length - 1] === snap) return;
     undoStack.push(snap);
@@ -190,8 +206,18 @@
     const d = JSON.parse(snap);
     S.tokens = d.tokens || [];
     S.templates = d.templates || [];
+    if (GRID_TYPES[d.gridType] && d.gridType !== S.grid.type) {
+      S.grid.type = d.gridType;
+      syncGridInputs(); updateUnits(); renderGrid(); renderMapInfo();
+    }
     if (Array.isArray(d.labels)) S.labels = d.labels;
     if (Array.isArray(d.notes)) { S.notes = d.notes; renderNotes(); renderNoteList(); }
+    if (Array.isArray(d.savedRolls) && Array.isArray(d.rollGroups)) {
+      const now = new Map(S.rollGroups.map((g) => [g.id, g.closed])); // folding a group isn't something to undo
+      S.rollGroups = d.rollGroups.map((g) => ({ ...g, closed: now.get(g.id) ?? g.closed }));
+      S.savedRolls = d.savedRolls;
+      renderSavedRolls();
+    }
     if (!byId(selectedId)) selectedId = null;
     if (!tplById(selectedTplId)) selectedTplId = null;
     if (!lblById(selectedLblId)) selectedLblId = null;
@@ -232,6 +258,10 @@
     else if (words.length === 1) ini = n ? words[0][0].toUpperCase() : words[0][0].toUpperCase() + (words[0][1] || '').toLowerCase();
     return { label: (ini + n) || '?', num: n, base };
   }
+  function onDark(hex) { // a colour as it is, or just light enough to read on the dark panels
+    const [r, g, b] = rgb(hex), l = (0.299 * r + 0.587 * g + 0.114 * b) / 255, min = 0.45;
+    return l >= min ? hex : shade(hex, (min - l) / (1 - l));
+  }
   const labelScale = (len) => (len <= 1 ? 0.5 : len === 2 ? 0.42 : len === 3 ? 0.33 : len === 4 ? 0.26 : 0.21);
   function paintSwatchLike(el, color, imgId) {
     const img = imgId && S.images[imgId];
@@ -247,7 +277,83 @@
   }
   const cellsToPx = (x, y) => ({ x: S.grid.offX + x * S.grid.size, y: S.grid.offY + y * S.grid.size });
   const pxToCells = (x, y) => ({ x: (x - S.grid.offX) / S.grid.size, y: (y - S.grid.offY) / S.grid.size });
+  // ---- hex grids
+  // The maths is written for pointed-top hexes; flat-top ones are the same thing with x and y swapped.
+  const HEX_ROW = Math.sqrt(3) / 2; // distance between rows
+  const HEX_R = 1 / Math.sqrt(3);   // centre to corner, which is also the length of a side
+  const isHex = () => S.grid.type !== 'square';
+  const hexXY = (x, y) => (S.grid.type === 'hexflat' ? { x: y, y: x } : { x, y });
+  function hexAt(x, y) { // the hex under a point, as q (along the row) and r (which row)
+    const p = hexXY(x, y);
+    const fr = (p.y - HEX_R) / HEX_ROW, fq = p.x - 0.5 - fr / 2, fs = -fq - fr;
+    let q = Math.round(fq), r = Math.round(fr);
+    const s = Math.round(fs), dq = Math.abs(q - fq), dr = Math.abs(r - fr), ds = Math.abs(s - fs);
+    if (dq > dr && dq > ds) q = -r - s; else if (dr > ds) r = -q - s;
+    return { q, r };
+  }
+  const hexCenter = (q, r) => hexXY(0.5 + q + r / 2, HEX_R + r * HEX_ROW);
+  // Medium and Huge tokens are centred on a hex; Large and Gargantuan ones on a corner where three hexes
+  // meet. It's always the same kind of corner, so they also move in whole hexes.
+  const hexAnchor = (size) => (size >= 1 && size % 2 === 0 ? hexXY(0, HEX_R) : { x: 0, y: 0 });
+  const hexCache = new Map();
+  function hexCached(key, make) {
+    key = S.grid.type + key;
+    if (!hexCache.has(key)) hexCache.set(key, make());
+    return hexCache.get(key);
+  }
+  // centres of the hexes a token fills, measured from the token's own centre
+  const hexFootprint = (size) => hexCached(`f${size}`, () => {
+    const a = hexAnchor(size), out = [];
+    for (let q = -6; q <= 6; q++) for (let r = -6; r <= 6; r++) {
+      const p = hexXY(q + r / 2, r * HEX_ROW), x = p.x - a.x, y = p.y - a.y;
+      if (Math.hypot(x, y) < Math.max(size, 1) / 2) out.push([x, y]);
+    }
+    return out;
+  });
+  const hexCorners = () => hexCached('c', () => Array.from({ length: 6 }, (_, k) => {
+    const a = ((30 + 60 * k) * Math.PI) / 180;
+    return hexXY(Math.cos(a) * HEX_R, Math.sin(a) * HEX_R);
+  }));
+  // evenly spread points inside one hex, for measuring how much of it an area covers
+  const hexSamples = (n) => hexCached(`s${n}`, () => {
+    const out = [];
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+      const x = (i + 0.5) / n - 0.5, y = ((j + 0.5) / n - 0.5) * 2 * HEX_R;
+      if (Math.abs(y) <= HEX_R * (1 - Math.abs(x))) out.push(hexXY(x, y));
+    }
+    return out;
+  });
+  const hexPathAt = (cx, cy, w, h = w) => 'M' + hexCorners().map((c) => `${round2(cx + c.x * w)} ${round2(cy + c.y * h)}`).join('L') + 'Z';
+  // outline of every hex a token fills, in map pixels
+  function hexFootprintPath(t) {
+    const s = S.grid.size, c = cellsToPx(t.x + t.size / 2, t.y + t.size / 2);
+    return hexFootprint(t.size).map(([x, y]) => hexPathAt(c.x + x * s, c.y + y * s, s)).join('');
+  }
+  // Templates snap to the middle, corners and side midpoints of a hex (on squares: to every half square)
+  function snapPoint(x, y) {
+    if (!isHex()) return { x: snapHalf(x), y: snapHalf(y) };
+    const { q, r } = hexAt(x, y), c = hexCenter(q, r), k = hexCorners();
+    const spots = [c];
+    k.forEach((p, i) => {
+      const n = k[(i + 1) % 6];
+      spots.push({ x: c.x + p.x, y: c.y + p.y }, { x: c.x + (p.x + n.x) / 2, y: c.y + (p.y + n.y) / 2 });
+    });
+    const d = (p) => Math.hypot(p.x - x, p.y - y);
+    return spots.reduce((best, p) => (d(p) < d(best) - 1e-9 ? p : best));
+  }
+  // One arrow-key step. Hexes have no neighbour straight across their corners, so those steps zigzag.
+  function gridStep(cx, cy, dx, dy, size = 1) {
+    if (!isHex()) return { x: dx, y: dy };
+    const d = hexXY(dx, dy);
+    if (!d.y) return { x: dx, y: dy };
+    const a = hexAnchor(size), row = Math.round((hexXY(cx - a.x, cy - a.y).y - HEX_R) / HEX_ROW);
+    return hexXY(mod(row, 2) ? -0.5 : 0.5, d.y * HEX_ROW);
+  }
   function snapCells(x, y, size) {
+    if (isHex()) {
+      const a = hexAnchor(size), { q, r } = hexAt(x + size / 2 - a.x, y + size / 2 - a.y), c = hexCenter(q, r);
+      return { x: c.x + a.x - size / 2, y: c.y + a.y - size / 2 };
+    }
     if (size < 1) { // tiny: centre it in the square its centre is over
       const off = (1 - size) / 2;
       return { x: Math.floor(x + size / 2) + off, y: Math.floor(y + size / 2) + off };
@@ -255,17 +361,28 @@
     return { x: Math.round(x), y: Math.round(y) };
   }
   function squaresBetween(dx, dy) {
+    if (isHex()) { // fewest hexes you'd step through
+      const p = hexXY(dx, dy), r = p.y / HEX_ROW, q = p.x - r / 2;
+      return Math.max(Math.abs(q), Math.abs(r), Math.abs(q + r));
+    }
     const a = Math.abs(dx), b = Math.abs(dy);
     const hi = Math.max(a, b), lo = Math.min(a, b);
     return S.grid.diag === 'alt' ? hi + Math.floor(lo / 2 + 1e-9) : hi;
   }
-  const overlaps = (t, x, y, s) => t.x < x + s - 0.01 && x < t.x + t.size - 0.01 && t.y < y + s - 0.01 && y < t.y + t.size - 0.01;
+  const cellsText = (n) => (isHex() ? `${n} hex${n === 1 ? '' : 'es'}` : `${n} sq`);
+  const overlaps = (t, x, y, s) => (isHex()
+    ? Math.hypot(t.x + t.size / 2 - x - s / 2, t.y + t.size / 2 - y - s / 2) < (t.size + s) / 2 - 0.2
+    : t.x < x + s - 0.01 && x < t.x + t.size - 0.01 && t.y < y + s - 0.01 && y < t.y + t.size - 0.01);
   function findFreeSpot(size, cx, cy, others) {
     const base = snapCells(cx - size / 2, cy - size / 2, size);
     for (let r = 0; r <= 40; r++) {
       const ring = [];
       for (let dx = -r; dx <= r; dx++) for (let dy = -r; dy <= r; dy++) {
-        if (Math.max(Math.abs(dx), Math.abs(dy)) === r) ring.push([dx, dy]);
+        if (isHex()) {
+          if (Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dx + dy)) !== r) continue;
+          const p = hexXY(dx + dy / 2, dy * HEX_ROW);
+          ring.push([p.x, p.y]);
+        } else if (Math.max(Math.abs(dx), Math.abs(dy)) === r) ring.push([dx, dy]);
       }
       ring.sort((a, b) => (a[0] ** 2 + a[1] ** 2) - (b[0] ** 2 + b[1] ** 2));
       for (const [dx, dy] of ring) {
@@ -284,7 +401,7 @@
   // ------------------------------------------------------------------ template geometry + hit testing
   // Everything here works in grid squares. Angles are degrees, clockwise from "pointing right".
   const unitFt = () => (S.grid.feet > 0 ? S.grid.feet : 1);
-  const unitName = () => (S.grid.feet > 0 ? 'ft' : 'sq');
+  const unitName = () => (S.grid.feet > 0 ? 'ft' : isHex() ? 'hex' : 'sq');
   const hasAngle = (kind) => kind === 'rect' || kind === 'line' || kind === 'cone';
   const snapHalf = (v) => Math.round(v * 2) / 2;
   const tplById = (id) => S.templates.find((tp) => tp.id === id);
@@ -321,9 +438,19 @@
   // Is a token whose space starts at (x, y) and is `size` squares across inside the template?
   // Coverage is measured by sampling points across each square the token occupies.
   function tokenInTpl(x, y, size, g, bb) {
-    if (x > bb[2] || x + size < bb[0] || y > bb[3] || y + size < bb[1]) return false;
+    const pad = isHex() ? 0.2 : 0; // the corners of its hexes stick out a little past its box
+    if (x - pad > bb[2] || x + size + pad < bb[0] || y - pad > bb[3] || y + size + pad < bb[1]) return false;
     if (S.hitRule === 'center') return inTpl(g, x + size / 2, y + size / 2);
     const touch = S.hitRule === 'touch';
+    if (isHex()) {
+      const pts = hexSamples(touch ? 12 : 10), need = touch ? 1 : pts.length / 2;
+      const cx = x + size / 2, cy = y + size / 2, k = Math.min(size, 1);
+      for (const [ox, oy] of hexFootprint(size)) {
+        let n = 0;
+        for (const p of pts) if (inTpl(g, cx + ox + p.x * k, cy + oy + p.y * k) && ++n >= need) return true;
+      }
+      return false;
+    }
     const N = touch ? 10 : 8, need = touch ? 1 : (N * N) / 2;
     const squares = [];
     if (size < 1) squares.push([x, y, size]);
@@ -351,6 +478,7 @@
     moveLine.setAttribute('stroke-dasharray', `${7 / z} ${6 / z}`);
     $('zoomReset').textContent = Math.round(z * 100) + '%';
     if (z !== tplZoom) renderTemplates(); // template outlines/handles are drawn at a fixed on-screen size
+    placeRollMenu();
   }
   function zoomAt(cx, cy, nz) {
     const r = viewport.getBoundingClientRect();
@@ -391,8 +519,13 @@
     gridSvg.setAttribute('width', w);
     gridSvg.setAttribute('height', h);
     gridSvg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+    const hex = isHex();
+    gridSvg.classList.toggle('hex', hex);
+    if (hex) gridPath.setAttribute('stroke-dasharray', `${s * HEX_R} ${2 * s * HEX_R}`);
+    else gridPath.removeAttribute('stroke-dasharray');
     let d = '';
-    if (s >= 2) {
+    if (hex) d = hexGridPath(w, h);
+    else if (s >= 2) {
       for (let x = mod(g.offX, s); x <= w + 0.01; x += s) d += `M${x.toFixed(2)} 0V${h}`;
       for (let y = mod(g.offY, s); y <= h + 0.01; y += s) d += `M0 ${y.toFixed(2)}H${w}`;
     }
@@ -401,8 +534,64 @@
     gridPath.setAttribute('stroke-opacity', g.opacity);
     gridPath.setAttribute('stroke-width', String(g.width / S.view.z));
   }
+  // A honeycomb is three sets of parallel dashed lines: along each line it's one side of a hex, then a gap
+  // of two. Drawing it that way keeps the path tiny, where one outline per hex would be huge on a big map.
+  function hexGridPath(w, h) {
+    const s = S.grid.size, side = s * HEX_R;
+    if ((w * h) / (s * s) > 250000) return ''; // far too fine to be a real grid (e.g. halfway through typing a size)
+    const c0 = hexCenter(0, 0), o = cellsToPx(c0.x, c0.y);
+    let d = '';
+    for (const deg of S.grid.type === 'hexflat' ? [0, 60, 120] : [30, 90, 150]) {
+      const a = (deg * Math.PI) / 180, ux = Math.cos(a), uy = Math.sin(a);
+      const across = [[0, 0], [w, 0], [0, h], [w, h]].map(([x, y]) => (y - o.y) * ux - (x - o.x) * uy);
+      const last = Math.floor(Math.max(...across) / (s / 2));
+      for (let k = Math.ceil(Math.min(...across) / (s / 2)); k <= last; k++) {
+        const px = o.x - (uy * k * s) / 2, py = o.y + (ux * k * s) / 2;
+        let t0 = -Infinity, t1 = Infinity; // the part of this line that crosses the map
+        for (const [p, u, max] of [[px, ux, w], [py, uy, h]]) {
+          if (Math.abs(u) < 1e-9) continue;
+          t0 = Math.max(t0, Math.min(-p / u, (max - p) / u));
+          t1 = Math.min(t1, Math.max(-p / u, (max - p) / u));
+        }
+        if (t1 <= t0) continue;
+        const first = mod(k, 2) ? -side / 2 : side; // where the sides sit along this line
+        const t = first + Math.floor((t0 - first) / (3 * side)) * 3 * side;
+        d += `M${(px + ux * t).toFixed(2)} ${(py + uy * t).toFixed(2)}L${(px + ux * t1).toFixed(2)} ${(py + uy * t1).toFixed(2)}`;
+      }
+    }
+    return d;
+  }
+  // Switching between squares and hexes moves each token to the nearest free cell. Where it stood is
+  // remembered until you move it, so switching back puts it exactly where it was.
+  const gridHome = new Map(); // token id -> { type, x, y: where it really belongs; cx, cy: where the switch put it }
+  function setGridType(type) {
+    if (!GRID_TYPES[type] || type === S.grid.type) return;
+    if (calibrating) stopCalibrate();
+    pushHistory();
+    const homes = S.tokens.map((t) => {
+      const h = gridHome.get(t.id);
+      return h && h.cx === t.x && h.cy === t.y ? h : { type: S.grid.type, x: t.x, y: t.y };
+    });
+    S.grid.type = type;
+    if (S.grid.snap) {
+      const placed = [];
+      S.tokens.forEach((t, i) => {
+        const h = homes[i];
+        const p = h.type === type ? h : findFreeSpot(t.size, h.x + t.size / 2, h.y + t.size / 2, placed);
+        t.x = p.x; t.y = p.y;
+        gridHome.set(t.id, { ...h, cx: t.x, cy: t.y });
+        placed.push(t);
+      });
+    }
+    syncGridInputs(); gridChanged(); renderEditor();
+    toast(`Grid changed to ${GRID_TYPES[type].name}.${S.tokens.length && S.grid.snap ? ` Tokens moved to the nearest ${isHex() ? 'hex' : 'square'}; Ctrl+Z undoes it.` : ''}`, 3000);
+  }
   function syncGridInputs() {
     const g = S.grid;
+    for (const b of $('gridType').children) {
+      b.classList.toggle('on', b.dataset.type === g.type);
+      b.setAttribute('aria-checked', String(b.dataset.type === g.type));
+    }
     $('gridShow').checked = g.show;
     $('gridSize').value = round2(g.size);
     $('gridOffX').value = round2(g.offX);
@@ -503,6 +692,7 @@
     el.style.top = p.y + 'px';
     el.style.width = el.style.height = w + 'px';
     positionBubble(t);
+    if (t.id === selectedId) placeRollMenu();
   }
   const tokenEl = (id) => tokenLayer.querySelector(`.token[data-id="${CSS.escape(id)}"]`);
   function renderTokenLayer() {
@@ -604,6 +794,7 @@
   function renderEditor() {
     const t = byId(selectedId);
     editor.hidden = !t;
+    renderTokenRolls();
     if (!t) return;
     const nameIn = $('edName');
     if (document.activeElement !== nameIn) nameIn.value = t.name;
@@ -631,6 +822,118 @@
     }
     sel.value = '';
   }
+  // ------------------------------------------------------------------ saved rolls on tokens
+  // The selected token's rolls show as buttons beside it, and as removable chips in its card.
+  const tokenRolls = (t) => (t.rolls || []).map(savedRollById).filter(Boolean).sort(byLabel);
+  function renderTokenRolls() {
+    const menu = $('rollMenu'), t = byId(selectedId), mine = t ? tokenRolls(t) : [];
+    if (menu.dataset.token !== (t ? t.id : '')) { // another token: its own results only
+      menu.dataset.token = t ? t.id : '';
+      $('rollMenuResults').replaceChildren();
+    }
+    menu.hidden = !mine.length;
+    const sig = JSON.stringify(mine);
+    if (menu.dataset.sig !== sig) {
+      menu.dataset.sig = sig;
+      $('rollMenuList').replaceChildren(...mine.map((r) => {
+        const li = mkEl('li');
+        li.dataset.id = r.id;
+        tint(li, r.color);
+        li.append(rollBtn(r));
+        return li;
+      }));
+    }
+    placeRollMenu();
+    if (!t) return;
+    $('rollMenuList').setAttribute('aria-label', `Rolls for ${t.name}`);
+    $('edRolls').replaceChildren(...mine.map((r) => {
+      const chip = mkEl('span', 'rchip'), x = mkEl('button', 'x', '×');
+      chip.title = `${r.name}: ${rollName(r)}`;
+      chip.innerHTML = dieIcon(r.sides);
+      x.dataset.id = r.id;
+      x.title = `Take ${r.name} off ${t.name}`;
+      x.setAttribute('aria-label', x.title);
+      chip.append(mkEl('span', 'nm', r.name), x);
+      tint(chip, r.color);
+      return chip;
+    }));
+    $('edRolls').classList.toggle('many', mine.length > 6); // scrolls, so the card doesn't outgrow the window
+    fillRollPick(t);
+  }
+  function fillRollPick(t) {
+    const sel = $('edAddRoll'), free = (list) => list.filter((r) => !(t.rolls || []).includes(r.id));
+    const sig = JSON.stringify([S.savedRolls, S.rollGroups.map((g) => [g.id, g.name]), t.rolls]);
+    if (sel.dataset.sig !== sig) { // rebuilding an open dropdown would close it
+      sel.dataset.sig = sig;
+      const opt = (r) => new Option(`${r.name} (${rollName(r)})`, 'r:' + r.id);
+      const opts = [new Option('+ Add roll', '')], loose = free(rollsIn(null));
+      const none = !S.savedRolls.length ? 'Save a roll in the dice tray first' : !free(S.savedRolls).length ? 'It has every saved roll' : '';
+      if (none) { const o = new Option(none, '__none'); o.disabled = true; opts.push(o); }
+      for (const g of [...S.rollGroups].sort(byLabel)) {
+        const inside = free(rollsIn(g.id));
+        if (!inside.length) continue;
+        const og = mkEl('optgroup');
+        og.label = g.name;
+        if (inside.length > 1) og.append(new Option(`All ${inside.length} in this group`, 'g:' + g.id));
+        og.append(...inside.map(opt));
+        opts.push(og);
+      }
+      if (loose.length && opts.length > 1) {
+        const og = mkEl('optgroup');
+        og.label = 'Not in a group';
+        og.append(...loose.map(opt));
+        opts.push(og);
+      } else opts.push(...loose.map(opt));
+      sel.replaceChildren(...opts);
+    }
+    sel.value = '';
+  }
+  function setTokenRolls(t, ids) {
+    pushHistory();
+    t.rolls = ids;
+    renderEditor(); changed();
+  }
+  function addTokenRolls(pick) { // 'r:<roll id>' or 'g:<group id>'
+    const t = byId(selectedId), id = pick.slice(2);
+    if (!t) return;
+    const has = t.rolls || [], add = (pick.startsWith('g:') ? rollsIn(id).map((r) => r.id) : [id]).filter((x) => savedRollById(x) && !has.includes(x));
+    if (add.length) setTokenRolls(t, [...has, ...add]);
+  }
+  function placeRollMenu() { // beside the token, following it as you pan and zoom
+    const menu = $('rollMenu'), t = byId(selectedId);
+    if (menu.hidden || !t) return;
+    const list = $('rollMenuList'), cards = [...$('rollMenuResults').children], GAP = 10, EDGE = 8, CARD = 82;
+    const vw = viewport.clientWidth, vh = viewport.clientHeight, z = S.view.z;
+    const p = cellsToPx(t.x, t.y), size = t.size * S.grid.size * z;
+    const left = S.view.x + p.x * z, top = S.view.y + p.y * z;
+    const moving = drag && drag.kind === 'token' && drag.moved;
+    const gone = moving || left + size < 0 || top + size < 0 || left > vw || top > vh;
+    menu.style.visibility = gone ? 'hidden' : '';
+    if (gone) return;
+    const mw = menu.offsetWidth, lh = list.offsetHeight;
+    for (const c of cards) c.hidden = false;
+    const tall = cards.map((c) => c.offsetHeight + 6);
+    // Level with the token. There's always room kept above for a result, so the buttons don't move when you roll.
+    const minY = EDGE + Math.max(CARD, tall.at(-1) || 0);
+    let y = Math.max(minY, Math.min(top + Math.max(0, (size - lh) / 2), vh - lh - 58));
+    const tray = $('diceTray'), right = (tray.hidden ? vw : tray.offsetLeft) - EDGE;
+    const pastCard = editor.offsetLeft + editor.offsetWidth + EDGE, cramped = pastCard + mw > right;
+    if (!editor.hidden && y + lh > editor.offsetTop - EDGE && (cramped || left + size + GAP < pastCard)) {
+      // its card is in the way: go above the card when that's still beside the token, or the only place with room
+      const up = editor.offsetTop - EDGE - lh;
+      if (up >= minY && (cramped || up + lh > top)) y = up;
+    }
+    // to the right of the token (past its card, when that's in the way), or else to the left
+    const card = !editor.hidden && y + lh > editor.offsetTop - EDGE ? pastCard : EDGE;
+    let x = Math.max(left + size + GAP, card);
+    if (x + mw > right) x = left - GAP - mw;
+    x = Math.max(EDGE, card, Math.min(x, right - mw));
+    menu.style.left = Math.round(x) + 'px';
+    menu.style.bottom = Math.round(vh - y - lh) + 'px';
+    let room = y - EDGE; // older results than fit above the buttons are in the dice tray
+    for (let i = cards.length - 1; i >= 0; i--) { room -= tall[i]; cards[i].hidden = room < 0; }
+  }
+
   // Group every change made while one editor control has focus into a single undo step.
   function beginEdit() {
     if (!editPushed) { pushHistory(editSnap || snapshot()); editPushed = true; }
@@ -676,7 +979,7 @@
       const t = {
         id: uid(),
         name: numbered ? `${name} ${max + i + 1}` : name,
-        color: addColor, size, img: imgId, x: spot.x, y: spot.y, labels: [],
+        color: addColor, size, img: imgId, x: spot.x, y: spot.y, labels: [], rolls: [],
       };
       S.tokens.push(t);
       last = t;
@@ -694,7 +997,7 @@
     const stem = base || t.name;
     const { max } = nextNumberFor(stem);
     const spot = findFreeSpot(t.size, t.x + t.size / 2, t.y + t.size / 2, S.tokens);
-    const copy = { ...t, id: uid(), name: `${stem} ${Math.max(max, 1) + 1}`, x: spot.x, y: spot.y, labels: [...t.labels] };
+    const copy = { ...t, id: uid(), name: `${stem} ${Math.max(max, 1) + 1}`, x: spot.x, y: spot.y, labels: [...t.labels], rolls: [...(t.rolls || [])] };
     delete copy.bubble; // the copy hasn't said anything yet
     S.tokens.push(copy);
     selectedId = copy.id;
@@ -722,7 +1025,8 @@
     const t = byId(selectedId);
     if (!t) return false;
     pushHistory();
-    let x = t.x + dx, y = t.y + dy;
+    const step = gridStep(t.x + t.size / 2, t.y + t.size / 2, dx, dy, t.size);
+    let x = t.x + step.x, y = t.y + step.y;
     if (S.grid.snap) ({ x, y } = snapCells(x, y, t.size));
     t.x = x; t.y = y;
     const el = tokenEl(t.id);
@@ -792,12 +1096,13 @@
       row.hidden = true;
       return;
     }
-    const cols = m.width / S.grid.size, rows = m.height / S.grid.size;
+    const size = hexXY(m.width / S.grid.size, m.height / S.grid.size); // hex rows are packed closer together
+    const { x: cols, y: rows } = isHex() ? hexXY(size.x, Math.max(0, (size.y - 2 * HEX_R) / HEX_ROW + 1)) : size;
     meta.replaceChildren();
     const b = document.createElement('b');
     b.textContent = m.name + (m.pdfBlob ? ` (page ${m.page})` : '');
     meta.append(b, document.createElement('br'),
-      `${m.width} × ${m.height} px · about ${cols.toFixed(1)} × ${rows.toFixed(1)} squares`);
+      `${m.width} × ${m.height} px · about ${cols.toFixed(1)} × ${rows.toFixed(1)} ${isHex() ? 'hexes' : 'squares'}`);
     row.hidden = !(m.pdfBlob && m.pageCount > 1);
     if (!row.hidden) {
       if (sel.options.length !== m.pageCount) {
@@ -911,7 +1216,11 @@
     const color = $('blankColor').value;
     const cell = Math.min(70, Math.floor(12000 / Math.max(cols, rows)));
     const c = document.createElement('canvas');
-    c.width = cols * cell; c.height = rows * cell;
+    if (isHex()) { // every other row is shifted half a hex, and the rows overlap
+      const n = hexXY(cols, rows);
+      const dim = hexXY((n.x + (n.y > 1 ? 0.5 : 0)) * cell, ((n.y - 1) * HEX_ROW + 2 * HEX_R) * cell);
+      c.width = Math.ceil(dim.x); c.height = Math.ceil(dim.y);
+    } else { c.width = cols * cell; c.height = rows * cell; }
     const ctx = c.getContext('2d');
     ctx.fillStyle = color;
     ctx.fillRect(0, 0, c.width, c.height);
@@ -964,7 +1273,7 @@
       toast('Preparing scene file…', 0);
       const data = {
         app: APP_ID, version: 1, savedAt: new Date().toISOString(),
-        grid: S.grid, tokens: S.tokens, templates: S.templates, labels: S.labels, notes: S.notes, hitRule: S.hitRule,
+        grid: S.grid, tokens: S.tokens, templates: S.templates, labels: S.labels, notes: S.notes, savedRolls: S.savedRolls, rollGroups: S.rollGroups, hitRule: S.hitRule,
         images: usedImages(), showNames: S.showNames, showLabels: S.showLabels, showNotes: S.showNotes,
         map: S.map ? { name: S.map.name, page: S.map.page, image: await blobToDataUrl(S.map.blob) } : null,
       };
@@ -987,6 +1296,7 @@
       img: typeof t.img === 'string' ? t.img : null,
       x: num(t.x, 0), y: num(t.y, 0),
       labels: Array.isArray(t.labels) ? [...new Set(t.labels.filter((x) => typeof x === 'string'))].slice(0, 50) : [],
+      rolls: Array.isArray(t.rolls) ? [...new Set(t.rolls.filter((x) => typeof x === 'string'))].slice(0, 100) : [],
     };
     const b = t.bubble, text = b && typeof b === 'object' ? bubbleText(b.text) : '';
     if (text) out.bubble = { kind: bubbleKind(b.kind), text };
@@ -1008,7 +1318,7 @@
     if (!n || typeof n !== 'object') return null;
     return {
       id: typeof n.id === 'string' && n.id ? n.id : uid(),
-      text: String(n.text || '').slice(0, 4000),
+      text: String(n.text || '').replace(/\r\n?/g, '\n').slice(0, NOTE_TEXT_MAX),
       color: HEX.test(n.color) ? n.color : NOTE_COLORS[0][1],
       x: num(n.x, 0), y: num(n.y, 0),
       w: clamp(num(n.w, 200), NOTE_MIN_W, NOTE_MAX), h: clamp(num(n.h, 150), NOTE_MIN_H, NOTE_MAX),
@@ -1020,6 +1330,11 @@
     const ok = new Set(S.labels.map((l) => l.id));
     for (const t of S.tokens) t.labels = (t.labels || []).filter((id) => ok.has(id));
   }
+  // the same for saved rolls that are gone
+  function pruneTokenRolls() {
+    const ok = new Set(S.savedRolls.map((r) => r.id));
+    for (const t of S.tokens) t.rolls = (t.rolls || []).filter((id) => ok.has(id));
+  }
   function cleanImages(obj) {
     const out = {};
     if (obj && typeof obj === 'object') {
@@ -1030,6 +1345,7 @@
   function cleanGrid(g) {
     const out = { ...DEFAULT_GRID };
     if (!g || typeof g !== 'object') return out;
+    out.type = GRID_TYPES[g.type] ? g.type : 'square'; // files from before hex grids have no type
     out.show = g.show !== false;
     out.snap = g.snap !== false;
     out.size = clamp(num(g.size, out.size), 2, 4000);
@@ -1042,10 +1358,48 @@
     out.diag = g.diag === 'alt' ? 'alt' : 'equal';
     return out;
   }
+  async function readAppFile(file) { // null when it isn't one of ours
+    try {
+      const data = JSON.parse(await file.text());
+      return data && APP_IDS.includes(data.app) ? data : null;
+    } catch { return null; }
+  }
+  // Labels and saved rolls that come with a file are added to yours. One you already have (same name)
+  // stays as it is. Both return what each of the file's ids is called here.
+  function mergeLabels(list) {
+    const ids = new Map();
+    for (const l of list) {
+      const same = lblById(l.id) || S.labels.find((x) => x.name.toLowerCase() === l.name.toLowerCase());
+      if (!same) S.labels.push(l);
+      ids.set(l.id, (same || l).id);
+    }
+    return ids;
+  }
+  function mergeRolls(fileRolls, fileGroups) {
+    const myRolls = S.savedRolls;
+    const mineFor = (r) => myRolls.find((m) => m.id === r.id) || myRolls.find((m) => m.name.toLowerCase() === r.name.toLowerCase());
+    const newRolls = fileRolls.filter((r) => !mineFor(r)), groupIds = new Map();
+    const ids = new Map(fileRolls.map((r) => [r.id, (mineFor(r) || r).id]));
+    for (const g of fileGroups) {
+      const same = rollGroupById(g.id) || rollGroupNamed(g.name);
+      if (same) groupIds.set(g.id, same.id);
+      // (not one that would only be empty because you already have all of its rolls)
+      else if (newRolls.some((r) => r.group === g.id) || !fileRolls.some((r) => r.group === g.id)) S.rollGroups.push(g);
+    }
+    for (const r of newRolls) r.group = groupIds.get(r.group) || r.group;
+    S.savedRolls = [...myRolls, ...newRolls];
+    return ids;
+  }
+  function adoptIds(tokens, labelIds, rollIds) {
+    for (const t of tokens) {
+      t.labels = [...new Set(t.labels.map((id) => labelIds.get(id) || id))];
+      t.rolls = [...new Set(t.rolls.map((id) => rollIds.get(id) || id))];
+    }
+    pruneTokenLabels(); pruneTokenRolls();
+  }
   const importScene = queued(async (file) => {
-    let data;
-    try { data = JSON.parse(await file.text()); } catch { data = null; }
-    if (!data || !APP_IDS.includes(data.app)) return toast('That isn’t a soloabletable scene or encounter file.', 4000, true);
+    const data = await readAppFile(file);
+    if (!data) return toast('That isn’t a soloabletable scene or encounter file.', 4000, true);
     if (data.kind === 'encounter') return startReplay(data);
     if (rp) return toast('Exit the replay first, then open a scene.');
     try {
@@ -1057,19 +1411,14 @@
       S.tokens = (Array.isArray(data.tokens) ? data.tokens : []).map(cleanToken).filter(Boolean);
       for (const t of S.tokens) if (t.img && !S.images[t.img]) t.img = null;
       S.templates = (Array.isArray(data.templates) ? data.templates : []).map(cleanTemplate).filter(Boolean);
-      // merge the scene's labels into your library (same name = same label)
-      const remap = {};
-      for (const l of cleanLabels(data.labels)) {
-        const same = lblById(l.id) || S.labels.find((x) => x.name.toLowerCase() === l.name.toLowerCase());
-        if (same) remap[l.id] = same.id; else S.labels.push(l);
-      }
-      for (const t of S.tokens) t.labels = [...new Set(t.labels.map((id) => remap[id] || id))];
-      pruneTokenLabels();
+      const groups = cleanRollGroups(data.rollGroups);
+      adoptIds(S.tokens, mergeLabels(cleanLabels(data.labels)), mergeRolls(cleanSavedRolls(data.savedRolls, groups), groups));
       S.hitRule = HIT_RULES.includes(data.hitRule) ? data.hitRule : 'touch';
       S.showNames = !!data.showNames;
       S.showLabels = data.showLabels !== false;
       S.notes = (Array.isArray(data.notes) ? data.notes : []).map(cleanNote).filter(Boolean);
       S.showNotes = data.showNotes !== false;
+      renderSavedRolls();
       selectedId = null; selectedTplId = null; selectedLblId = null;
       stopPlacing();
       undoStack.length = 0; redoStack.length = 0;
@@ -1081,6 +1430,36 @@
       console.error(err);
       toast('That scene file could not be loaded.', 4000, true);
     }
+  });
+  // Put a scene file's tokens on the map that's open, with their pictures, labels and saved rolls.
+  // Nothing else in the file is used, and anyone already on the map (same name) isn't added twice.
+  const addCharacters = queued(async (file) => {
+    const data = await readAppFile(file);
+    if (!data) return toast('That isn’t a soloabletable scene file.', 4000, true);
+    if (data.kind === 'encounter') return toast('That’s a recorded encounter. Pick a scene file instead.', 4000, true);
+    if (rp) return toast('Exit the replay first, then add characters.');
+    const all = (Array.isArray(data.tokens) ? data.tokens : []).map(cleanToken).filter(Boolean);
+    if (!all.length) return toast('There are no tokens in that scene file.', 4000, true);
+    const key = (t) => t.name.trim().toLowerCase(), here = new Set(S.tokens.map(key));
+    const added = all.filter((t) => !here.has(key(t))), already = all.filter((t) => here.has(key(t)));
+    if (!added.length) return toast('Everyone in that file is already on the map.', 4000);
+    pushHistory();
+    // only the labels and rolls these tokens use
+    const uses = (k) => { const ids = new Set(added.flatMap((t) => t[k])); return (o) => ids.has(o.id); };
+    const groups = cleanRollGroups(data.rollGroups), rolls = cleanSavedRolls(data.savedRolls, groups).filter(uses('rolls'));
+    const labelIds = mergeLabels(cleanLabels(data.labels).filter(uses('labels')));
+    const rollIds = mergeRolls(rolls, groups.filter((g) => rolls.some((r) => r.group === g.id)));
+    const images = cleanImages(data.images), c = viewCenterCells();
+    for (const t of added) {
+      const spot = findFreeSpot(t.size, c.x, c.y, S.tokens);
+      Object.assign(t, { id: uid(), x: spot.x, y: spot.y, img: registerImage(images[t.img]) });
+      delete t.bubble; // what they said belongs to the other scene
+      S.tokens.push(t);
+    }
+    adoptIds(added, labelIds, rollIds);
+    editSnap = null; editPushed = false;
+    renderSavedRolls(); renderTokens(); changed();
+    toast(`Added ${nameList(added.map((t) => t.name))}${already.length ? `. Already on the map: ${nameList(already.map((t) => t.name))}` : ''}`, 4000);
   });
 
   // ------------------------------------------------------------------ toast
@@ -1251,6 +1630,16 @@
   }
   function updateUnits() {
     for (const el of document.querySelectorAll('.unit')) el.textContent = unitName();
+    const hex = isHex(), flat = S.grid.type === 'hexflat';
+    for (const el of document.querySelectorAll('.cell-one')) el.textContent = hex ? 'hex' : 'square';
+    for (const el of document.querySelectorAll('.cell-many')) el.textContent = hex ? 'hexes' : 'squares';
+    $('gridSizeName').textContent = hex ? 'Hex width' : 'Square';
+    $('gridSize').title = hex ? 'From one flat side to the opposite one, in map pixels' : 'Width of one square, in map pixels';
+    $('calibUnit').textContent = !hex ? 'sq across' : flat ? 'hexes, stacked' : 'hexes, side by side';
+    $('gridDiagField').hidden = hex; // hexes have no diagonals
+    $('hitHalf').textContent = `half of one of its ${hex ? 'hexes' : 'squares'}`;
+    for (const id of ['addSize', 'edSize']) for (const o of $(id).options) o.textContent = sizeLabel(+o.value);
+    syncCalibHint();
     const step = S.grid.feet > 0 ? 5 : 1;
     for (const id of ['tplR', 'tplT', 'tplL', 'tplW', 'tplEdR', 'tplEdT', 'tplEdL', 'tplEdW']) $(id).step = step;
   }
@@ -1365,7 +1754,8 @@
     const tp = tplById(selectedTplId);
     if (!tp) return false;
     pushHistory();
-    tp.x += dx; tp.y += dy;
+    const step = gridStep(tp.x, tp.y, dx, dy);
+    tp.x += step.x; tp.y += step.y;
     templatesChanged();
     return true;
   }
@@ -1432,7 +1822,7 @@
   }
   function tplPointAt(e) {
     const w = toWorld(e.clientX, e.clientY), c = pxToCells(w.x, w.y);
-    return S.grid.snap && !(e.altKey || e.shiftKey) ? { x: snapHalf(c.x), y: snapHalf(c.y) } : c;
+    return S.grid.snap && !(e.altKey || e.shiftKey) ? snapPoint(c.x, c.y) : c;
   }
   function updatePreview(e) {
     const pt = tplPointAt(e);
@@ -1666,6 +2056,245 @@
     else renderLabelLib();
   }
 
+  // ------------------------------------------------------------------ Markdown (for notes)
+  // A small renderer that builds elements itself and never turns text into HTML, so a note in a file
+  // someone gives you can't run anything. Line breaks and spacing stay as typed. Every piece of text
+  // remembers where it came from, so clicking a note puts the cursor on the letter you clicked.
+  const mdSrc = new WeakMap(); // text node -> position of its first letter in the note's text
+  const MD_ESC = /[\\`*_~[\](){}#+\-.!|>]/, MD_WORD = /[\p{L}\p{N}_]/u;
+  const MD_LINK = /!?\[([^[\]\n]+)\]\(([^\s()]+)\)/y, MD_URL = /https?:\/\/[^\s<>"'`]*[^\s<>"'`.,;:!?)\]*_~|\\]/iy;
+  const MD_HEAD = /^\s{0,3}(#{1,6})\s+(.*)$/, MD_HR = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/, MD_QUOTE = /^\s{0,3}>\s?/;
+  const MD_ITEM = /^(\s*)([-*+•]|\d{1,9}[.)])\s+(.*)$/, MD_TASK = /^\[([ xX])\]\s+(.*)$/;
+  const mdFence = (t) => { const m = /^\s*(`{3,}|~{3,})(.*)$/.exec(t); return m && !(m[1][0] === '`' && m[2].includes('`')) ? m[1] : null; };
+  const mdRule = (l) => !!l && /^[\s|:-]+$/.test(l.t) && l.t.includes('-') && l.t.includes('|'); // the |---|---| line under a table's header
+  const mdTable = (a, b) => a.t.includes('|') && mdRule(b);
+  const mdStarts = (l, next) => !!mdFence(l.t) || MD_HEAD.test(l.t) || MD_HR.test(l.t) || MD_QUOTE.test(l.t) || MD_ITEM.test(l.t) || mdTable(l, next);
+
+  // Where the run of marks (*, _ or ~) that closes an emphasis starts, or -1
+  function mdClose(text, c, len, i) {
+    const re = c === '*' ? /\*+/g : c === '_' ? /_+/g : /~+/g;
+    re.lastIndex = i;
+    for (let m; (m = re.exec(text));) {
+      const r = m[0].length, end = m.index + r;
+      if (/\s/.test(text[m.index - 1]) || (c === '_' && MD_WORD.test(text[end] || ''))) continue;
+      if (r === len || (r === 3 && c !== '~')) return end - len; // *** closes a * or ** that has the other one inside
+    }
+    return -1;
+  }
+  // at(i) = where letter i of `text` sits in the whole note
+  function mdInline(parent, text, at, depth = 0) {
+    let buf = '', from = 0;
+    const dead = new Set(); // marks already known to have no partner further on
+    const leaf = (host, s, i) => { const n = document.createTextNode(s); mdSrc.set(n, at(i)); host.append(n); };
+    const flush = () => { if (buf) leaf(parent, buf, from); buf = ''; };
+    const put = (s, i) => { if (!buf) from = i; buf += s; };
+    const nest = (tags, a, b) => {
+      flush();
+      let host = parent;
+      for (const tag of tags) { const el = document.createElement(tag); host.append(el); host = el; }
+      mdInline(host, text.slice(a, b), (i) => at(a + i), depth + 1);
+      return host;
+    };
+    const link = (url) => {
+      const a = document.createElement('a');
+      a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.title = url;
+      return a;
+    };
+    for (let i = 0; i < text.length;) {
+      const c = text[i];
+      if (c === '\n') { put(c, i++); flush(); continue; } // the next line may come from somewhere else in the note
+      if (c === '\\' && MD_ESC.test(text[i + 1] || '')) { flush(); put(text[i + 1], i + 1); i += 2; continue; }
+      if (c === '`') {
+        let k = 1, end = -1;
+        while (text[i + k] === '`') k++;
+        if (!dead.has(c + k)) {
+          const re = /`+/g;
+          re.lastIndex = i + k;
+          for (let m; end < 0 && (m = re.exec(text));) if (m[0].length === k) end = m.index;
+        }
+        if (end < 0) { dead.add(c + k); put(text.slice(i, i + k), i); i += k; continue; }
+        flush();
+        const code = document.createElement('code');
+        leaf(code, text.slice(i + k, end), i + k);
+        parent.append(code);
+        i = end + k;
+        continue;
+      }
+      if (c === '[' || (c === '!' && text[i + 1] === '[')) {
+        MD_LINK.lastIndex = i;
+        const m = MD_LINK.exec(text);
+        if (m && /^(https?:\/\/|mailto:)/i.test(m[2]) && depth < 6) { // nothing else may be a link (no javascript: and the like)
+          flush();
+          const a = link(m[2]), start = i + (c === '!' ? 2 : 1);
+          mdInline(a, m[1], (j) => at(start + j), depth + 1);
+          parent.append(a);
+          i += m[0].length;
+          continue;
+        }
+      }
+      if ((c === 'h' || c === 'H') && parent.tagName !== 'A' && !MD_WORD.test(text[i - 1] || '')) {
+        MD_URL.lastIndex = i;
+        const m = MD_URL.exec(text);
+        if (m) {
+          flush();
+          const a = link(m[0]);
+          leaf(a, m[0], i);
+          parent.append(a);
+          i += m[0].length;
+          continue;
+        }
+      }
+      if (c === '*' || c === '_' || c === '~') {
+        let run = 1;
+        while (text[i + run] === c) run++;
+        const tags = c === '~' ? (run === 2 ? ['s'] : null) : [null, ['em'], ['strong'], ['strong', 'em']][run];
+        if (tags && depth < 6 && !dead.has(c + run) && !/\s/.test(text[i + run] || ' ') && !(c === '_' && MD_WORD.test(text[i - 1] || ''))) {
+          const end = mdClose(text, c, run, i + run);
+          if (end > 0) { nest(tags, i + run, end); i = end + run; continue; }
+          dead.add(c + run);
+        }
+        put(text.slice(i, i + run), i);
+        i += run;
+        continue;
+      }
+      put(c, i++);
+    }
+    flush();
+  }
+  // lines: [{ t: text, at: its position in the note, n: line number }]
+  function mdBlocks(parent, lines, depth = 0) {
+    const add = (tag, host = parent) => { const el = document.createElement(tag); host.append(el); return el; };
+    const inline = (host, ls) => {
+      const starts = [];
+      let len = 0;
+      for (const l of ls) { starts.push(len); len += l.t.length + 1; }
+      mdInline(host, ls.map((l) => l.t).join('\n'), (i) => {
+        let k = starts.length - 1;
+        while (k > 0 && starts[k] > i) k--;
+        return ls[k].at + i - starts[k];
+      });
+    };
+    const tail = (l, s) => ({ t: s, at: l.at + l.t.length - s.length, n: l.n }); // the end part of a line
+    for (let i = 0; i < lines.length;) {
+      const l = lines[i], fence = mdFence(l.t);
+      let m;
+      if (!l.t.trim()) { i++; continue; }
+      if (fence) {
+        const code = add('code', add('pre'));
+        const closes = (t) => { const s = t.trim(); return s.length >= fence.length && s === fence[0].repeat(s.length); };
+        for (i++; i < lines.length && !closes(lines[i].t); i++) {
+          const n = document.createTextNode(lines[i].t + '\n');
+          mdSrc.set(n, lines[i].at);
+          code.append(n);
+        }
+        i++;
+      } else if ((m = MD_HEAD.exec(l.t))) {
+        inline(add(`h${m[1].length}`), [tail(l, m[2])]);
+        i++;
+      } else if (MD_HR.test(l.t)) {
+        add('hr');
+        i++;
+      } else if (MD_QUOTE.test(l.t) && depth < 6) {
+        const inner = [];
+        for (; i < lines.length && MD_QUOTE.test(lines[i].t); i++) inner.push(tail(lines[i], lines[i].t.replace(MD_QUOTE, '')));
+        mdBlocks(add('blockquote'), inner, depth + 1);
+      } else if (mdTable(l, lines[i + 1])) {
+        const cells = (row) => { // split on | (but not \|), dropping the outer ones
+          const out = [];
+          let a = 0;
+          for (let k = 0; k <= row.t.length; k++) {
+            if (row.t[k] === '\\') { k++; continue; }
+            if (k < row.t.length && row.t[k] !== '|') continue;
+            const s = row.t.slice(a, k), lead = s.length - s.trimStart().length;
+            out.push({ t: s.trim(), at: row.at + a + lead, n: row.n });
+            a = k + 1;
+          }
+          if (out.length > 1 && !out[0].t) out.shift();
+          if (out.length > 1 && !out[out.length - 1].t) out.pop();
+          return out;
+        };
+        const align = cells(lines[i + 1]).map(({ t }) => (t.endsWith(':') ? (t.startsWith(':') ? 'center' : 'right') : ''));
+        const table = add('table');
+        const row = (src, tag) => {
+          const tr = add('tr', table);
+          cells(src).forEach((c, k) => { const td = add(tag, tr); if (align[k]) td.style.textAlign = align[k]; inline(td, [c]); });
+        };
+        row(l, 'th');
+        for (i += 2; i < lines.length && lines[i].t.includes('|'); i++) row(lines[i], 'td');
+      } else if (MD_ITEM.test(l.t)) {
+        const stack = []; // open lists, outermost first
+        let item = null;
+        while (i < lines.length) {
+          const cur = lines[i];
+          m = MD_HR.test(cur.t) ? null : MD_ITEM.exec(cur.t);
+          if (!m) {
+            if (!cur.t.trim()) { // after blank lines the list only goes on if another item follows
+              let j = i + 1;
+              while (j < lines.length && !lines[j].t.trim()) j++;
+              if (j < lines.length && MD_ITEM.test(lines[j].t) && !MD_HR.test(lines[j].t)) { i = j; continue; }
+              break;
+            }
+            if (!/^\s/.test(cur.t) || mdStarts(cur, lines[i + 1])) break;
+            item.append('\n'); // an indented line carries on the item above it
+            inline(item, [tail(cur, cur.t.trimStart())]);
+            i++;
+            continue;
+          }
+          const indent = m[1].replace(/\t/g, '    ').length, tag = /\d/.test(m[2]) ? 'ol' : 'ul';
+          while (stack.length && indent < stack[stack.length - 1].indent) stack.pop();
+          let top = stack[stack.length - 1];
+          if (!top || indent > top.indent + 1 || top.el.localName !== tag) {
+            const inside = top && indent > top.indent + 1;
+            if (top && !inside) stack.pop(); // same level, other kind of list
+            const under = stack[stack.length - 1];
+            top = { indent, el: add(tag, inside ? top.el.lastElementChild : under ? under.el.lastElementChild : parent) };
+            if (tag === 'ol') top.el.start = parseInt(m[2], 10);
+            stack.push(top);
+          }
+          const li = add('li', top.el), task = MD_TASK.exec(m[3]);
+          item = li;
+          if (task) {
+            li.className = 'task';
+            const box = add('input', li);
+            box.type = 'checkbox';
+            box.checked = task[1] !== ' ';
+            box.dataset.line = cur.n;
+            if (box.checked) li.classList.add('done');
+          }
+          inline(task ? add('span', li) : li, [tail(cur, task ? task[2] : m[3])]);
+          if (task) li.firstChild.setAttribute('aria-label', li.textContent);
+          i++;
+        }
+      } else {
+        const from = i++;
+        while (i < lines.length && lines[i].t.trim() && !mdStarts(lines[i], lines[i + 1])) i++;
+        inline(add('p'), lines.slice(from, i));
+      }
+    }
+  }
+  function renderMarkdown(text) {
+    const out = document.createDocumentFragment();
+    let at = 0;
+    mdBlocks(out, text.split('\n').map((t, n) => { const l = { t, at, n }; at += t.length + 1; return l; }));
+    return out;
+  }
+  // position in the note's text for a spot on the rendered note, or null when there's no text there
+  function mdOffsetAt(x, y) {
+    const p = document.caretPositionFromPoint ? document.caretPositionFromPoint(x, y) : null;
+    const r = !p && document.caretRangeFromPoint ? document.caretRangeFromPoint(x, y) : null;
+    const node = p ? p.offsetNode : r && r.startContainer;
+    return node && mdSrc.has(node) ? mdSrc.get(node) + (p ? p.offset : r.startOffset) : null;
+  }
+  function noteTitle(text) { // the first line with something in it, without the Markdown marks
+    for (const line of String(text || '').split('\n')) {
+      if (!line.trim() || mdFence(line) || MD_HR.test(line) || mdRule({ t: line })) continue;
+      const el = document.createElement('span');
+      mdInline(el, line.slice(0, 300).replace(/^[\s>]*(#{1,6}\s+|[-*+•]\s+(\[[ xX]\]\s+)?)?/, ''), (i) => i);
+      if (el.textContent.trim()) return el.textContent.trim();
+    }
+    return '';
+  }
+
   // ------------------------------------------------------------------ sticky notes
   // A note either sticks to the map (moves with it, and grows/shrinks gently as you zoom so it stays
   // readable) or is pinned to the screen (stays put while you pan and zoom).
@@ -1708,15 +2337,28 @@
       b.style.setProperty('--c', c);
       menu.appendChild(b);
     }
+    const pick = document.createElement('input');
+    pick.type = 'color';
+    pick.title = 'Any other color';
+    pick.setAttribute('aria-label', 'Any other color');
+    const custom = document.createElement('label');
+    custom.className = 'note-custom';
+    custom.append('Custom', pick);
+    menu.appendChild(custom);
+    // what you see when you're not typing: the note with its Markdown drawn
+    const view = document.createElement('div');
+    view.className = 'note-view';
+    view.tabIndex = 0;
+    view.dataset.ph = 'Click to type…';
     const ta = document.createElement('textarea');
     ta.className = 'note-text';
-    ta.placeholder = 'Type a note…';
-    ta.maxLength = 4000;
+    ta.placeholder = 'Type a note…\n\n# Heading\n**bold**  *italic*\n- list\n- [ ] checkbox';
+    ta.maxLength = NOTE_TEXT_MAX;
     ta.setAttribute('aria-label', 'Note text');
     const rs = document.createElement('div');
     rs.className = 'note-resize';
     rs.title = 'Drag to resize';
-    el.append(bar, menu, ta, rs);
+    el.append(bar, menu, view, ta, rs);
 
     bar.addEventListener('pointerdown', (e) => { if (!e.target.closest('button')) startNoteDrag(e, id, 'move'); });
     rs.addEventListener('pointerdown', (e) => startNoteDrag(e, id, 'resize'));
@@ -1730,11 +2372,37 @@
       const b = e.target.closest('button[data-color]');
       if (b) setNoteColor(id, b.dataset.color);
     });
+    let picking = false; // the color picker reports every shade you pass over: that's one change, not dozens
+    pick.addEventListener('input', () => { if (setNoteColor(id, pick.value, picking)) picking = true; });
+    pick.addEventListener('change', () => { picking = false; closeNoteMenus(); });
     pin.addEventListener('click', () => toggleNotePin(id));
     del.addEventListener('click', () => deleteNote(id));
     ta.addEventListener('pointerdown', () => bringNoteToFront(id));
     ta.addEventListener('focus', () => { if (!editPushed) editSnap = snapshot(); });
-    ta.addEventListener('blur', () => { editPushed = false; editSnap = null; });
+    ta.addEventListener('blur', () => {
+      editPushed = false; editSnap = null;
+      if (document.activeElement === ta) return; // only switched to another window: carry on when you're back
+      const seen = ta.scrollTop / Math.max(1, ta.scrollHeight - ta.clientHeight);
+      el.classList.remove('editing');
+      const note = noteById(id);
+      if (note) syncNoteEl(el, note);
+      view.scrollTop = seen * (view.scrollHeight - view.clientHeight);
+    });
+    view.addEventListener('click', (e) => {
+      if (rp) return;
+      const box = e.target.closest('input[data-line]');
+      if (box) return toggleNoteTask(id, +box.dataset.line);
+      if (e.target.closest('a')) return; // opens in a new tab
+      if (!getSelection().isCollapsed) return; // selected some text to copy
+      const at = mdOffsetAt(e.clientX, e.clientY);
+      bringNoteToFront(id);
+      focusNote(id, at);
+    });
+    view.addEventListener('keydown', (e) => {
+      if (rp || e.target !== view || e.key !== 'Enter') return;
+      e.preventDefault(); e.stopPropagation();
+      focusNote(id);
+    });
     ta.addEventListener('input', () => {
       const note = noteById(id);
       if (!note) return;
@@ -1747,7 +2415,9 @@
   }
   function syncNoteEl(el, n) {
     el.style.setProperty('--paper', n.color);
-    el.style.setProperty('--paper-2', shade(n.color, -0.09));
+    const dark = inkFor(n.color) === '#ffffff';
+    el.style.setProperty('--paper-2', shade(n.color, dark ? 0.14 : -0.09));
+    el.classList.toggle('dark', dark);
     el.classList.toggle('pinned', n.pinned);
     el.style.width = n.w + 'px';
     el.style.height = n.h + 'px';
@@ -1760,8 +2430,20 @@
       el.style.top = p.y + 'px';
     }
     const ta = el.querySelector('.note-text');
-    if (document.activeElement !== ta && ta.value !== n.text) ta.value = n.text;
+    const editing = document.activeElement === ta && !rp;
+    if (!editing && ta.value !== n.text) ta.value = n.text;
     ta.readOnly = !!rp;
+    el.classList.toggle('editing', editing);
+    if (!editing && el.mdText !== n.text) { // redraw only when the text changed
+      const view = el.querySelector('.note-view'), top = view.scrollTop;
+      view.replaceChildren(renderMarkdown(n.text));
+      view.classList.toggle('blank', !n.text.trim());
+      view.scrollTop = top;
+      el.mdText = n.text;
+    }
+    const pick = el.querySelector('.note-colors input');
+    if (document.activeElement !== pick) pick.value = n.color;
+    pick.classList.toggle('on', !NOTE_COLORS.some((c) => c[1] === n.color));
     const pin = el.querySelector('.note-pin');
     pin.setAttribute('aria-pressed', String(n.pinned));
     pin.title = n.pinned ? 'Unpin: stick it back onto the map' : 'Pin to the screen (stays put while you pan and zoom)';
@@ -1770,7 +2452,11 @@
   function renderNotes() {
     for (const [parent, list] of [[noteLayer, S.notes.filter((n) => !n.pinned)], [noteHud, S.notes.filter((n) => n.pinned)]]) {
       const els = list.map((n) => noteEls.get(n.id) || buildNoteEl(n));
-      if (els.length !== parent.children.length || els.some((el, i) => parent.children[i] !== el)) parent.replaceChildren(...els);
+      if (els.length !== parent.children.length || els.some((el, i) => parent.children[i] !== el)) {
+        const scrolls = els.flatMap((el) => [...el.querySelectorAll('.note-view, .note-text')].map((x) => [x, x.scrollTop]));
+        parent.replaceChildren(...els); // re-adding an element resets its scrolling
+        for (const [x, top] of scrolls) x.scrollTop = top;
+      }
       els.forEach((el, i) => syncNoteEl(el, list[i]));
     }
     for (const id of noteEls.keys()) if (!noteById(id)) noteEls.delete(id);
@@ -1790,7 +2476,7 @@
       sw.style.setProperty('--c', n.color);
       const nm = document.createElement('span');
       nm.className = 'nm';
-      const first = n.text.trim().split('\n')[0];
+      const first = noteTitle(n.text);
       nm.textContent = first || 'Empty note';
       if (!first) nm.classList.add('empty');
       li.append(sw, nm);
@@ -1820,12 +2506,26 @@
     S.notes.push(n);
     renderNotes(); changed();
   }
-  function focusNote(id) {
+  // start typing in a note, with the cursor at a position in its text (or at the end)
+  function focusNote(id, at = null) {
     const el = noteEls.get(id);
     const ta = el && el.querySelector('.note-text');
-    if (!ta) return;
-    ta.focus({ preventScroll: true });
-    ta.setSelectionRange(ta.value.length, ta.value.length);
+    if (!ta || rp) return;
+    el.classList.add('editing');
+    const pos = at == null ? ta.value.length : clamp(at, 0, ta.value.length);
+    ta.setSelectionRange(pos, pos);
+    ta.focus(); // scrolls the cursor into view inside the note…
+    for (let p = el.parentElement; p; p = p.parentElement) if (p.scrollTop || p.scrollLeft) p.scrollTop = p.scrollLeft = 0; // …but never the app around it
+  }
+  function toggleNoteTask(id, line) {
+    const n = noteById(id);
+    if (!n) return;
+    const lines = n.text.split('\n');
+    if (lines[line] == null) return;
+    pushHistory();
+    lines[line] = lines[line].replace(/\[([ xX])\]/, (_, v) => (v === ' ' ? '[x]' : '[ ]'));
+    n.text = lines.join('\n');
+    renderNotes(); renderNoteList(); changed();
   }
   function flashNote(id) {
     const el = noteEls.get(id);
@@ -1865,13 +2565,14 @@
     renderNotes(); renderNoteList(); changed();
     if (hadText) toast('Note deleted (Ctrl+Z brings it back)');
   }
-  function setNoteColor(id, color) {
+  function setNoteColor(id, color, live = null) { // live: a color picker is open (true once its first shade is in)
     const n = noteById(id);
-    closeNoteMenus();
-    if (!n || n.color === color) return;
-    pushHistory();
+    if (live === null) closeNoteMenus();
+    if (!n || n.color === color) return false;
+    if (!live) pushHistory();
     n.color = color;
     renderNotes(); renderNoteList(); changed();
+    return true;
   }
   function toggleNotePin(id) {
     const n = noteById(id), el = noteEls.get(id);
@@ -1912,7 +2613,9 @@
     const handle = e.currentTarget;
     noteDrag = {
       kind, id, handle, el: noteEls.get(id), pointerId: e.pointerId, sx: e.clientX, sy: e.clientY,
-      x: n.x, y: n.y, w: n.w, h: n.h, before: snapshot(), moved: false,
+      x: n.x, y: n.y, before: snapshot(), moved: false,
+      // a pinned note is never drawn bigger than the window, so resize from the size you see
+      w: n.pinned ? Math.min(n.w, viewport.clientWidth) : n.w, h: n.pinned ? Math.min(n.h, viewport.clientHeight) : n.h,
     };
     try { handle.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
   }
@@ -2175,6 +2878,454 @@
     toast(`${talking.length === 1 ? 'Bubble' : `${talking.length} bubbles`} cleared (Ctrl+Z brings ${talking.length === 1 ? 'it' : 'them'} back)`);
   }
 
+  // ------------------------------------------------------------------ dice
+  const DICE = {
+    __proto__: null,
+    4: 'M12 3 22 20.5H2ZM12 3l2.6 11L2 20.5M14.6 14 22 20.5',
+    6: 'M12 2.5 20.5 7v10L12 21.5 3.5 17V7ZM3.5 7 12 11.5 20.5 7M12 11.5v10',
+    8: 'M12 2 20.5 12 12 22 3.5 12ZM3.5 12 12 15.5 20.5 12M12 2v20',
+    10: 'M12 2 21.5 11v2.5L12 22 2.5 13.5V11ZM12 2 7 13l5 3.5 5-3.5ZM2.5 13.5 7 13M21.5 13.5 17 13M12 16.5V22',
+    12: 'M12 2 18 4l3.8 5v6.2L18 20.2 12 22l-6-1.8-3.8-5V9L6 4ZM12 6.5l5.2 3.8-2 6.2H8.8l-2-6.2ZM12 2v4.5M21.8 9l-4.6 1.3M18 20.2l-2.8-3.7M6 20.2l2.8-3.7M2.2 9l4.6 1.3',
+    20: 'M12 2 20.7 7v10L12 22 3.3 17V7ZM12 6.8l5 8.4H7ZM12 2v4.8M3.3 7 12 6.8 20.7 7M3.3 7 7 15.2 3.3 17M20.7 7 17 15.2l3.7 1.8M7 15.2 12 22l5-6.8',
+  };
+  const DICE_MAX = 50, MOD_MAX = 99, ROLLS_KEPT = 100;
+  const ROLL_NAME_MAX = 60, SAVED_ROLLS_MAX = 500, ROLL_GROUPS_MAX = 100;
+  const ROLL_GOLD = '#e2ad55'; // saved rolls without a colour of their own look like the rest of the tray
+  const rolls = []; // newest first: { n, sides, mod, dice: [each die], name?, color?: from the saved roll }
+  let editingRoll = null;  // id of the saved roll open in the form, or 'new'
+  let editingGroup = null; // the same for the group form
+  let formSides = 20, formColor = null, rollSwatches; // the die and colour picked in the roll form
+  let lastGroup = null;    // the group the last new roll went into: the next one starts there too
+  let savedTop = 0;        // where the saved list was scrolled to before a form took its place
+  // Fair dice: the browser's cryptographic random numbers, redrawing the few that would favour low faces
+  function rollDie(sides) {
+    const buf = new Uint32Array(1), limit = Math.floor(0x100000000 / sides) * sides;
+    do crypto.getRandomValues(buf); while (buf[0] >= limit);
+    return (buf[0] % sides) + 1;
+  }
+  const modText = (m) => (m ? (m > 0 ? `+${m}` : `−${-m}`) : '');
+  const rollName = (r) => `${r.n > 1 ? r.n : ''}d${r.sides}${modText(r.mod)}`;
+  const rollTotal = (r) => r.dice.reduce((a, b) => a + b, r.mod);
+  const rollParts = (r) => r.dice.join(' + ') + (r.mod ? ` ${r.mod > 0 ? '+' : '−'} ${Math.abs(r.mod)}` : '');
+  const rollFlair = (r) => (r.sides !== 20 || r.n !== 1 ? '' : r.dice[0] === 20 ? 'Natural 20!' : r.dice[0] === 1 ? 'Natural 1' : '');
+  function describeRoll(r) {
+    const flair = rollFlair(r).replace('!', '').toLowerCase();
+    return `Rolled ${r.name ? `“${r.name}”, ` : ''}${rollName(r)}: ${rollTotal(r)}${r.n > 1 || r.mod ? ` (${rollParts(r)})` : ''}${flair ? `, ${flair}` : ''}`;
+  }
+  const cleanRollName = (v) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, ROLL_NAME_MAX).trim() : '');
+  const cleanCount = (v) => clamp(Math.round(num(v, 1)), 1, DICE_MAX), cleanMod = (v) => clamp(Math.round(num(v, 0)), -MOD_MAX, MOD_MAX);
+  const cleanRollColor = (v) => (typeof v === 'string' && HEX.test(v) && v.toLowerCase() !== ROLL_GOLD ? v.toLowerCase() : null);
+  function cleanRollGroups(arr) {
+    const out = [], seen = new Set();
+    for (const g of Array.isArray(arr) ? arr : []) {
+      if (!g || typeof g !== 'object' || out.length >= ROLL_GROUPS_MAX) continue;
+      const id = typeof g.id === 'string' ? g.id : '';
+      if (!id || id === 'new' || seen.has(id)) continue;
+      seen.add(id);
+      out.push({ id, name: cleanRollName(g.name) || 'Group', closed: !!g.closed });
+    }
+    return out;
+  }
+  function cleanSavedRolls(arr, groups) {
+    const out = [], seen = new Set(), inGroup = new Set(groups.map((g) => g.id));
+    for (const r of Array.isArray(arr) ? arr : []) {
+      if (!r || typeof r !== 'object' || !DICE[r.sides] || out.length >= SAVED_ROLLS_MAX) continue;
+      const name = cleanRollName(r.name), id = typeof r.id === 'string' && r.id && r.id !== 'new' ? r.id : uid();
+      if (!name || seen.has(id)) continue;
+      seen.add(id);
+      out.push({ id, name, n: cleanCount(r.n), sides: +r.sides, mod: cleanMod(r.mod), color: cleanRollColor(r.color), group: inGroup.has(r.group) ? r.group : null });
+    }
+    return out;
+  }
+  function cleanRoll(r) { // one read back from an encounter file
+    if (!r || typeof r !== 'object' || !DICE[r.sides] || !Array.isArray(r.dice)) return null;
+    const sides = +r.sides, dice = r.dice.slice(0, DICE_MAX).map((v) => clamp(Math.round(num(v, 1)), 1, sides));
+    if (!dice.length) return null;
+    const out = { n: dice.length, sides, mod: cleanMod(r.mod), dice }, name = cleanRollName(r.name), color = cleanRollColor(r.color);
+    if (name) out.name = name;
+    if (color) out.color = color;
+    return out;
+  }
+  // the count and modifier boxes, in the tray and in the saved roll form (modifiers can be typed as 3, +3, -3 or even 2+1)
+  const countIn = (id) => clamp(parseInt($(id).value, 10) || 1, 1, DICE_MAX);
+  const modIn = (id) => clamp(($(id).value.replace(/\s/g, '').replace(/[−–]/g, '-').replace(/\.\d*/g, '').match(/[+-]?\d+/g) || []).reduce((sum, x) => sum + Number(x), 0), -MOD_MAX, MOD_MAX);
+  const modShown = (m) => modText(m) || '0';
+  function roll(...list) { // one or several at once; each gets its own result
+    if (rp) return;
+    const fresh = [];
+    for (const { n, sides, mod, name, color } of list) {
+      const r = { n, sides, mod, dice: Array.from({ length: n }, () => rollDie(sides)) };
+      if (name) r.name = name;
+      if (color) r.color = color;
+      rolls.unshift(r);
+      fresh.push(r);
+      recordRoll(r);
+    }
+    rolls.length = Math.min(rolls.length, ROLLS_KEPT);
+    showResults(fresh);
+  }
+  function tint(el, color) { // shows a saved roll's colour
+    el.classList.toggle('tinted', !!color);
+    if (color) el.style.setProperty('--c', onDark(color)); else el.style.removeProperty('--c');
+  }
+  function fillRoll(el, r) { // a result card: what was rolled, the total, and each die
+    const mk = (cls, text) => { const d = document.createElement('div'); d.className = cls; d.textContent = text; return d; };
+    const total = mk('dr-total', String(rollTotal(r)));
+    const info = document.createElement('div');
+    info.className = 'dr-info';
+    if (r.name) info.append(mk('dr-label', r.name));
+    const what = mk('dr-name', rollName(r)), flair = rollFlair(r);
+    if (flair) { // on the same line, so every card keeps the same shape
+      const cls = r.dice[0] === 20 ? 'best' : 'worst';
+      total.classList.add(cls);
+      what.append(' ', mkEl('span', `dr-flair ${cls}`, flair));
+    }
+    const row = mk('dr-dice', '');
+    for (const v of r.dice) row.append(mkEl('span', v === r.sides ? 'best' : v === 1 ? 'worst' : '', String(v)));
+    if (r.mod) row.append(mkEl('b', '', modText(r.mod)));
+    info.append(what, row);
+    tint(el, r.color);
+    el.replaceChildren(total, info);
+  }
+  // Every result is the same kind of card. The newest goes in at the bottom and pushes the older ones up.
+  function showResults(fresh) {
+    const away = $('diceTray').hidden;
+    addCards($('diceLog'), fresh, ROLLS_KEPT, !away);
+    syncResults();
+    if (away) { addCards($('rollMenuResults'), fresh, 3); placeRollMenu(); } // rolled from a token: show it there
+  }
+  function addCards(box, fresh, max, pop = true) {
+    for (const el of box.children) el.classList.remove('new');
+    for (const r of fresh) {
+      const card = mkEl('div', 'dice-result' + (pop ? ' new' : ''));
+      fillRoll(card, r);
+      box.append(card);
+    }
+    while (box.children.length > max) box.firstChild.remove();
+  }
+  function syncResults() {
+    const none = !rolls.length;
+    $('diceNone').hidden = !none;
+    $('diceLog').hidden = $('diceClear').hidden = none;
+    $('diceLog').scrollTop = $('diceLog').scrollHeight;
+  }
+  function syncDiceButtons() { // each button says exactly what it will roll
+    const n = countIn('diceN'), m = modIn('diceMod');
+    for (const b of $('diceBtns').children) {
+      const name = rollName({ n, sides: +b.dataset.sides, mod: m });
+      b.lastChild.textContent = name;
+      b.title = `Roll ${name}`;
+    }
+    $('diceReset').hidden = n === 1 && !m;
+  }
+  const dieIcon = (sides) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${DICE[sides]}"/></svg>`;
+
+  // saved rolls: a label plus what to roll, rolled again with one click. They can sit in named groups.
+  const savedRollById = (id) => S.savedRolls.find((r) => r.id === id);
+  const rollGroupById = (id) => S.rollGroups.find((g) => g.id === id);
+  const rollGroupNamed = (name) => S.rollGroups.find((g) => g.name.toLowerCase() === name.toLowerCase());
+  const byLabel = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+  // sorted by label, so “Kren: …” rolls sit together (null: the ones in no group)
+  const rollsIn = (group) => S.savedRolls.filter((r) => (r.group || null) === group).sort(byLabel);
+  const ICON_EDIT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-4.5L16.5 4 20 7.5 8.5 19ZM14 6.5 17.5 10"/></svg>';
+  function mkEl(tag, cls, text) {
+    const el = document.createElement(tag);
+    if (tag === 'button') el.type = 'button';
+    if (cls) el.className = cls;
+    if (text != null) el.textContent = text;
+    return el;
+  }
+  function editBtn(title, name) {
+    const b = mkEl('button', 'icon-btn sr-edit');
+    b.title = title;
+    b.setAttribute('aria-label', `Edit ${name}`);
+    b.innerHTML = ICON_EDIT;
+    return b;
+  }
+  function rollBtn(r) {
+    const go = mkEl('button', 'sr-go');
+    go.title = `Roll ${rollName(r)}: ${r.name}`;
+    go.innerHTML = dieIcon(r.sides);
+    go.append(mkEl('span', 'nm', r.name), mkEl('span', 'f', rollName(r)));
+    return go;
+  }
+  function savedRollLi(r) {
+    const li = mkEl('li', r.group ? 'in-group' : '');
+    li.dataset.id = r.id;
+    tint(li, r.color);
+    li.append(rollBtn(r), editBtn('Edit or delete', r.name));
+    return li;
+  }
+  function rollGroupLi(g, n) {
+    const li = mkEl('li', 'sr-group'), fold = mkEl('button', 'sr-fold');
+    li.dataset.group = g.id;
+    fold.title = g.closed ? 'Show its rolls' : 'Hide its rolls';
+    fold.setAttribute('aria-expanded', String(!g.closed));
+    fold.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5.5 15.5 12 9 18.5"/></svg>';
+    fold.append(mkEl('span', 'nm', g.name), mkEl('span', 'n', String(n)));
+    li.append(fold);
+    if (n) {
+      const all = mkEl('button', 'sr-all', 'Roll all');
+      all.title = n === 1 ? 'Roll the one roll in this group' : `Roll all ${n} at once, each with its own result`;
+      all.setAttribute('aria-label', `Roll all in ${g.name}`);
+      li.append(all);
+    }
+    li.append(editBtn('Rename, choose its rolls, or delete', g.name));
+    return li;
+  }
+  function renderSavedRolls() {
+    const list = $('savedRolls'), top = list.scrollTop, items = [];
+    const groups = [...S.rollGroups].sort(byLabel), loose = rollsIn(null);
+    for (const g of groups) {
+      const inside = rollsIn(g.id);
+      items.push(rollGroupLi(g, inside.length));
+      if (g.closed) continue;
+      items.push(...inside.map(savedRollLi));
+      if (!inside.length) items.push(mkEl('li', 'sr-none', 'Empty. Use the pencil to put rolls in it.'));
+    }
+    if (groups.length && loose.length) items.push(mkEl('li', 'sr-none sr-loose', 'Not in a group'));
+    items.push(...loose.map(savedRollLi));
+    list.replaceChildren(...items);
+    list.hidden = !items.length;
+    list.scrollTop = top;
+    $('savedNone').hidden = !!items.length;
+    renderTokenRolls();
+    // undone while its form is open
+    if ((editingRoll && editingRoll !== 'new' && !savedRollById(editingRoll)) || (editingGroup && editingGroup !== 'new' && !rollGroupById(editingGroup))) closeDiceForm();
+    else if (editingRoll) fillGroupPick($('srGroup').value);
+  }
+  const savedLi = ({ id, group }) => [...$('savedRolls').children].find((li) => (id ? li.dataset.id === id : !!group && li.dataset.group === group));
+  function foldGroup(g) {
+    g.closed = !g.closed;
+    renderSavedRolls(); changed();
+    const li = savedLi({ group: g.id });
+    if (li) li.firstChild.focus({ preventScroll: true });
+  }
+
+  // the two forms take the place of everything else in the tray while they're open
+  function showDiceForm(which) {
+    if (which && !$('diceTray').classList.contains('form-open')) savedTop = $('savedRolls').scrollTop;
+    $('diceTray').classList.toggle('form-open', !!which);
+    for (const id of ['rollForm', 'groupForm']) $(id).hidden = id !== which;
+    $('diceTray').scrollTop = 0;
+  }
+  function closeDiceForm(focus = {}) {
+    editingRoll = editingGroup = null;
+    showDiceForm(null);
+    renderSavedRolls();
+    $('savedRolls').scrollTop = savedTop;
+    const li = savedLi(focus);
+    if (li) li.scrollIntoView({ block: 'nearest' });
+    (li ? li.firstChild : $('rollNew')).focus({ preventScroll: true });
+  }
+
+  function fillGroupPick(value) {
+    const sel = $('srGroup');
+    sel.replaceChildren(new Option('No group', ''), ...[...S.rollGroups].sort(byLabel).map((g) => new Option(g.name, g.id)), new Option('New group…', 'new'));
+    sel.value = value === 'new' || rollGroupById(value) ? value : '';
+    syncGroupPick();
+  }
+  function syncGroupPick() { $('srGroupName').hidden = $('srGroup').value !== 'new'; }
+  function freeGroupName() { // for a group left without a name
+    let i = 1;
+    while (rollGroupNamed(`Group ${i}`)) i++;
+    return `Group ${i}`;
+  }
+  function openRollForm(id) {
+    const r = savedRollById(id);
+    editingRoll = r ? r.id : 'new'; editingGroup = null;
+    // a new one starts from what's set in the tray and the die you rolled last
+    const from = r || { name: '', n: countIn('diceN'), mod: modIn('diceMod'), sides: rolls.length ? rolls[0].sides : 20, color: null, group: lastGroup };
+    $('srTitle').textContent = r ? 'Edit saved roll' : 'New saved roll';
+    $('srName').value = from.name;
+    $('srN').value = from.n;
+    $('srMod').value = modShown(from.mod);
+    formSides = from.sides;
+    formColor = from.color || null;
+    $('srGroupName').value = '';
+    fillGroupPick(from.group || '');
+    $('srDelete').hidden = !r;
+    showDiceForm('rollForm');
+    syncRollForm();
+    $('srName').focus({ preventScroll: true });
+    if (r) $('srName').select();
+  }
+  function syncRollForm() { // the save button says exactly what will be saved
+    for (const b of $('srDice').children) b.setAttribute('aria-checked', String(+b.dataset.sides === formSides));
+    $('srSave').textContent = `Save ${rollName({ n: countIn('srN'), sides: formSides, mod: modIn('srMod') })}`;
+    tint($('srDice'), formColor);
+    if (rollSwatches) rollSwatches.set(formColor || ROLL_GOLD);
+  }
+  function saveRollForm() {
+    const name = cleanRollName($('srName').value);
+    if (!name) { $('srName').focus(); return toast('Type a label for the roll first, like “Kren: initiative”.', 3000); }
+    let r = savedRollById(editingRoll), group = rollGroupById($('srGroup').value) || null, fresh = null;
+    if (!r && S.savedRolls.length >= SAVED_ROLLS_MAX) return toast(`That’s the limit of ${SAVED_ROLLS_MAX} saved rolls.`, 3000);
+    if ($('srGroup').value === 'new') {
+      const gname = cleanRollName($('srGroupName').value) || freeGroupName();
+      group = rollGroupNamed(gname); // a name you already have means that group
+      if (!group) {
+        if (S.rollGroups.length >= ROLL_GROUPS_MAX) return toast(`That’s the limit of ${ROLL_GROUPS_MAX} groups.`, 3000);
+        group = fresh = { id: uid(), name: gname, closed: false };
+      }
+    }
+    const next = { name, n: countIn('srN'), sides: formSides, mod: modIn('srMod'), color: formColor, group: group ? group.id : null };
+    if (!r) lastGroup = next.group;
+    if (!r || fresh || Object.keys(next).some((k) => r[k] !== next[k])) {
+      pushHistory();
+      if (fresh) S.rollGroups.push(fresh);
+      if (r) Object.assign(r, next); else { r = { id: uid(), ...next }; S.savedRolls.push(r); }
+      if (group) group.closed = false; // so you can see where it went
+      changed();
+    }
+    closeDiceForm({ id: r.id });
+  }
+  function deleteSavedRoll(id) {
+    const r = savedRollById(id);
+    if (!r) return;
+    pushHistory();
+    S.savedRolls = S.savedRolls.filter((x) => x.id !== id);
+    const on = S.tokens.filter((t) => (t.rolls || []).includes(id));
+    pruneTokenRolls();
+    closeDiceForm(); changed();
+    toast(`Deleted “${r.name}”${on.length ? ` and took it off ${on.length === 1 ? on[0].name : `${on.length} tokens`}` : ''} (Ctrl+Z brings it back)`, 3200);
+  }
+
+  function openGroupForm(id) {
+    const g = rollGroupById(id);
+    editingGroup = g ? g.id : 'new'; editingRoll = null;
+    $('sgTitle').textContent = g ? 'Edit group' : 'New group';
+    $('sgName').value = g ? g.name : '';
+    $('sgDelete').hidden = !g;
+    $('sgNone').hidden = !!S.savedRolls.length;
+    $('sgPick').hidden = !S.savedRolls.length;
+    $('sgList').replaceChildren(...[...S.savedRolls].sort(byLabel).map((r) => {
+      const row = mkEl('label'), box = mkEl('input'), other = r.group && r.group !== editingGroup && rollGroupById(r.group);
+      box.type = 'checkbox';
+      box.value = r.id;
+      box.checked = !!g && r.group === g.id;
+      row.append(box);
+      row.insertAdjacentHTML('beforeend', dieIcon(r.sides));
+      row.append(mkEl('span', 'nm', r.name));
+      if (other) { row.append(mkEl('span', 'in', `in ${other.name}`)); row.title = `Ticking it moves it here from “${other.name}”`; }
+      row.append(mkEl('span', 'f', rollName(r)));
+      tint(row, r.color);
+      return row;
+    }));
+    showDiceForm('groupForm');
+    $('sgList').scrollTop = 0;
+    $('sgName').focus({ preventScroll: true });
+    if (g) $('sgName').select();
+  }
+  function saveGroupForm() {
+    let g = rollGroupById(editingGroup);
+    const name = cleanRollName($('sgName').value) || (g ? g.name : freeGroupName());
+    const same = rollGroupNamed(name);
+    if (same && same !== g) { $('sgName').focus(); return toast(`You already have a group called “${same.name}”.`, 3000); }
+    if (!g && S.rollGroups.length >= ROLL_GROUPS_MAX) return toast(`That’s the limit of ${ROLL_GROUPS_MAX} groups.`, 3000);
+    const id = g ? g.id : uid(), moves = [];
+    for (const box of $('sgList').querySelectorAll('input')) {
+      const r = savedRollById(box.value);
+      if (r && box.checked !== (r.group === id)) moves.push([r, box.checked ? id : null]);
+    }
+    if (!g || g.name !== name || moves.length) {
+      pushHistory();
+      if (g) g.name = name; else { g = { id, name, closed: false }; S.rollGroups.push(g); }
+      for (const [r, to] of moves) r.group = to;
+      changed();
+    }
+    closeDiceForm({ group: id });
+  }
+  function deleteRollGroup(id) { // the rolls stay
+    const g = rollGroupById(id);
+    if (!g) return;
+    const inside = rollsIn(id);
+    pushHistory();
+    S.rollGroups = S.rollGroups.filter((x) => x.id !== id);
+    for (const r of inside) r.group = null;
+    closeDiceForm(); changed();
+    toast(`Deleted the group “${g.name}”${inside.length ? '. Its rolls are still in the list' : ''} (Ctrl+Z brings it back)`, 3800);
+  }
+  function toggleDice(open = $('diceTray').hidden) {
+    if (rp && open) return; // no rolling while watching a replay
+    $('diceTray').hidden = !open;
+    $('rollMenuResults').replaceChildren(); // the tray has them all
+    placeRollMenu();
+    $('diceHudBtn').classList.toggle('active', open);
+    $('diceHudBtn').setAttribute('aria-expanded', String(open));
+  }
+  function bindDice() {
+    for (const sides of Object.keys(DICE)) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'die';
+      b.dataset.sides = sides;
+      b.innerHTML = `${dieIcon(sides)}<span></span>`;
+      b.addEventListener('click', () => roll({ n: countIn('diceN'), sides: +sides, mod: modIn('diceMod') }));
+      $('diceBtns').appendChild(b);
+      const p = document.createElement('button');
+      p.type = 'button';
+      p.dataset.sides = sides;
+      p.setAttribute('role', 'radio');
+      p.innerHTML = dieIcon(sides);
+      p.append(`d${sides}`);
+      p.addEventListener('click', () => { formSides = +sides; syncRollForm(); });
+      $('srDice').appendChild(p);
+    }
+    const boxes = { diceN: 'n', diceMod: 'mod', srN: 'n', srMod: 'mod' };
+    const sync = () => { syncDiceButtons(); syncRollForm(); };
+    const setBox = (id, by = 0) => { // tidies what was typed, and steps it up or down
+      $(id).value = boxes[id] === 'n' ? clamp(countIn(id) + by, 1, DICE_MAX) : modShown(clamp(modIn(id) + by, -MOD_MAX, MOD_MAX));
+      sync();
+    };
+    for (const id of Object.keys(boxes)) {
+      $(id).addEventListener('input', sync);
+      $(id).addEventListener('change', () => setBox(id));
+      let fresh = false; // clicking into the box selects what's there, so typing replaces it
+      $(id).addEventListener('pointerdown', () => { fresh = document.activeElement !== $(id); });
+      $(id).addEventListener('click', () => { if (fresh) $(id).select(); fresh = false; });
+      $(id).addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); setBox(id, e.key === 'ArrowUp' ? 1 : -1); }
+        else if (e.key === 'Enter' && id.startsWith('dice')) e.target.blur(); // in the form, Enter saves
+      });
+    }
+    for (const b of $$('#diceTray [data-step]')) b.addEventListener('click', () => setBox(b.dataset.step, Number(b.dataset.by)));
+    $('savedRolls').addEventListener('click', (e) => {
+      const li = e.target.closest('li');
+      const r = li && savedRollById(li.dataset.id), g = li && rollGroupById(li.dataset.group);
+      const edit = e.target.closest('.sr-edit');
+      if (r) { if (edit) openRollForm(r.id); else if (e.target.closest('.sr-go')) roll(r); }
+      else if (g) {
+        if (edit) openGroupForm(g.id);
+        else if (e.target.closest('.sr-all')) roll(...rollsIn(g.id));
+        else if (e.target.closest('.sr-fold')) foldGroup(g);
+      }
+    });
+    $('rollNew').addEventListener('click', () => openRollForm('new'));
+    $('groupNew').addEventListener('click', () => openGroupForm('new'));
+    $('rollForm').addEventListener('submit', (e) => { e.preventDefault(); saveRollForm(); });
+    $('groupForm').addEventListener('submit', (e) => { e.preventDefault(); saveGroupForm(); });
+    const cancel = () => closeDiceForm({ id: editingRoll, group: editingGroup });
+    for (const id of ['rollForm', 'groupForm']) $(id).addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancel(); }
+    });
+    for (const id of ['srCancel', 'sgCancel']) $(id).addEventListener('click', cancel);
+    $('sgDelete').addEventListener('click', () => deleteRollGroup(editingGroup));
+    $('srGroup').addEventListener('change', () => { syncGroupPick(); if (!$('srGroupName').hidden) $('srGroupName').focus(); });
+    rollSwatches = buildSwatches($('srColors'), (c) => { formColor = cleanRollColor(c); syncRollForm(); }, [ROLL_GOLD, ...SWATCHES]);
+    $('srColors').firstChild.title = 'Standard gold';
+    $('srDelete').addEventListener('click', () => deleteSavedRoll(editingRoll));
+    $('diceReset').addEventListener('click', () => { $('diceN').value = 1; $('diceMod').value = 0; syncDiceButtons(); });
+    $('diceClear').addEventListener('click', () => { rolls.length = 0; $('diceLog').replaceChildren(); syncResults(); });
+    $('diceHudBtn').addEventListener('click', () => toggleDice());
+    $('diceClose').addEventListener('click', () => toggleDice(false));
+    // opened, or squeezed by the form: keep showing the latest results
+    new ResizeObserver(() => { $('diceLog').scrollTop = $('diceLog').scrollHeight; }).observe($('diceLog'));
+    // the pop plays once, not again when the tray is reopened
+    $('diceLog').addEventListener('animationend', (e) => e.target.closest('.dice-result').classList.remove('new'));
+    sync(); syncResults(); renderSavedRolls();
+  }
+
   // ------------------------------------------------------------------ encounter recording
   // Like a chess score sheet: no timing, just the list of moves. Every finished action (anything
   // that would autosave) is compared with the last recorded state, and the difference becomes one
@@ -2184,6 +3335,9 @@
 
   function recNow() { // the parts of the scene an encounter is made of
     const o = JSON.parse(snapshot());
+    delete o.gridType; // already in the grid settings
+    delete o.savedRolls; delete o.rollGroups; // yours, not part of the encounter: only what you roll is recorded
+    for (const t of o.tokens) delete t.rolls;
     o.grid = { ...S.grid };
     o.hitRule = S.hitRule;
     o.map = S.map ? S.map.id : null;
@@ -2218,7 +3372,8 @@
   function diffState(a, b) {
     const d = {};
     for (const k of REC_KINDS) { const c = diffColl(a[k] || [], b[k] || []); if (c) d[k] = c; }
-    if (JSON.stringify(a.grid) !== JSON.stringify(b.grid)) d.grid = b.grid;
+    // (recordings from before hex grids have no grid type: filling in the defaults keeps that from looking like a change)
+    if (JSON.stringify({ ...DEFAULT_GRID, ...a.grid }) !== JSON.stringify({ ...DEFAULT_GRID, ...b.grid })) d.grid = b.grid;
     if (a.hitRule !== b.hitRule) d.hitRule = b.hitRule;
     if ((a.map || null) !== (b.map || null)) d.map = b.map || null;
     return Object.keys(d).length ? d : null;
@@ -2246,8 +3401,13 @@
 
   // ---- move descriptions ("Goblin 1: C4 → F6 (15 ft)")
   const colName = (i) => { let s = ''; for (i += 1; i > 0; i = Math.floor((i - 1) / 26)) s = String.fromCharCode(65 + ((i - 1) % 26)) + s; return s; };
-  const cellName = (x, y) => {
-    const cx = Math.floor(x + 1e-6), cy = Math.floor(y + 1e-6);
+  const gridTypeOf = (g) => (g && GRID_TYPES[g.type] ? g.type : 'square');
+  const cellName = (x, y, size = 1) => {
+    let cx = Math.floor(x + 1e-6), cy = Math.floor(y + 1e-6);
+    if (isHex()) {
+      const a = hexAnchor(size), { q, r } = hexAt(x + size / 2 - a.x, y + size / 2 - a.y);
+      ({ x: cx, y: cy } = hexXY(q + Math.floor(r / 2), r));
+    }
     return cx >= 0 && cy >= 0 ? colName(cx) + (cy + 1) : 'off-grid';
   };
   const snip = (text, n = 40) => { const t = String(text || '').trim().split('\n')[0]; return t.length > n ? t.slice(0, n - 1) + '…' : t; };
@@ -2260,7 +3420,7 @@
   }
   function distText(dx, dy) {
     const sq = Math.round(squaresBetween(dx, dy) * 10) / 10;
-    return S.grid.feet > 0 ? `${Math.round(sq * S.grid.feet * 10) / 10} ft` : `${sq} sq`;
+    return S.grid.feet > 0 ? `${Math.round(sq * S.grid.feet * 10) / 10} ft` : cellsText(sq);
   }
   function tplCatches(tp, tokens) {
     const g = tplGeom(tp), bb = tplBBox(g);
@@ -2269,7 +3429,8 @@
   function describeStep(a, b, d) {
     const out = [];
     const lblName = (id) => ((b.labels.find((l) => l.id === id) || a.labels.find((l) => l.id === id) || {}).name || 'a label');
-    const q = (n) => (snip(n && n.text) ? `“${snip(n.text)}”` : '(empty)');
+    const reshaped = gridTypeOf(a.grid) !== gridTypeOf(b.grid); // squares <-> hexes: every token shifts a little
+    const q = (n) => { const t = snip(noteTitle(n && n.text)); return t ? `“${t}”` : '(empty)'; };
     if (d.tokens) {
       const c = d.tokens;
       const was = new Map(a.tokens.map((t) => [t.id, t])), now = new Map(b.tokens.map((t) => [t.id, t]));
@@ -2279,9 +3440,9 @@
       const push = (m, k, v) => (m.get(k) || m.set(k, []).get(k)).push(v);
       for (const p of c.set || []) {
         const w = was.get(p.id), t = now.get(p.id);
-        if ('x' in p || 'y' in p) out.push(`${t.name}: ${cellName(w.x, w.y)} → ${cellName(t.x, t.y)} (${distText(t.x - w.x, t.y - w.y)})`);
+        if (!reshaped && ('x' in p || 'y' in p)) out.push(`${t.name}: ${cellName(w.x, w.y, w.size)} → ${cellName(t.x, t.y, t.size)} (${distText(t.x - w.x, t.y - w.y)})`);
         if ('name' in p) out.push(`${w.name} renamed to ${t.name}`);
-        if ('size' in p) out.push(`${t.name} is now ${(SIZES.find((s) => s.v === t.size) || { label: 'a new size' }).label}`);
+        if ('size' in p) out.push(`${t.name} is now ${sizeLabel(t.size)}`);
         if ('color' in p) out.push(`${t.name} changed color`);
         if ('img' in p) out.push(t.img ? `${t.name} got a new picture` : `${t.name}’s picture removed`);
         if ('labels' in p) {
@@ -2342,8 +3503,8 @@
       }
     }
     if ('map' in d) out.push(d.map ? `Map changed to ${S.map ? S.map.name : 'another map'}` : 'Map removed');
-    if (d.grid) out.push('Grid adjusted');
-    if (d.hitRule) out.push(`Hit rule changed to: ${({ touch: 'any part of its space', half: 'half of one of its squares', center: 'its center point' })[d.hitRule] || d.hitRule}`);
+    if (d.grid) out.push(reshaped ? `Grid changed to ${GRID_TYPES[gridTypeOf(b.grid)].name}` : 'Grid adjusted');
+    if (d.hitRule) out.push(`Hit rule changed to: ${({ touch: 'any part of its space', half: `half of one of its ${isHex() ? 'hexes' : 'squares'}`, center: 'its center point' })[d.hitRule] || d.hitRule}`);
     return out.length ? out : ['Changes made'];
   }
 
@@ -2370,16 +3531,20 @@
     // Ctrl+Z takes moves back out of the recording, like taking back a move in chess
     // One move can be several undo steps (a note is added, then typed in), so look back for the
     // nearest recorded position the scene is in again, and drop the moves after it.
-    let taken = 0;
-    if (rec.undos > 0) {
+    let taken = 0, dropped = [];
+    // (undoing something that isn't recorded, like a saved dice roll, takes nothing back)
+    if (rec.undos > 0 && diffState(rec.states[rec.states.length - 1], cur)) {
       const last = rec.states.length - 1;
       for (let k = last - 1; k >= Math.max(0, last - 20); k--) {
         if (diffState(rec.states[k], cur)) continue;
-        taken = last - k;
-        rec.steps.length = k;
+        dropped = rec.steps.splice(k);
         rec.states.length = k + 1;
         break;
       }
+      // dice can't be un-rolled: any rolls made since then stay in
+      const kept = dropped.filter((s) => s.d.roll);
+      for (const s of kept) { rec.steps.push(s); rec.states.push(rec.states[rec.states.length - 1]); }
+      taken = dropped.length - kept.length;
     }
     rec.undos = 0;
     const prev = rec.states[rec.states.length - 1];
@@ -2394,6 +3559,13 @@
       renderRecUI(); saveRecSoon();
       if (taken && !d) toast(taken === 1 ? 'Undo: that move is out of the recording' : `Undo: ${taken} moves are out of the recording`);
     }
+  }
+  function recordRoll(r) {
+    if (!rec || rp) return;
+    recordCommit(true); // anything still waiting goes in first, so the order is right
+    rec.steps.push({ desc: [describeRoll(r)], d: { roll: r } });
+    rec.states.push(rec.states[rec.states.length - 1]);
+    renderRecUI(); saveRecSoon();
   }
   function recRecord(r, active) {
     return { active, title: r.title, name: r.name, startedAt: r.startedAt, endedAt: r.endedAt || null, start: r.states[0], steps: r.steps, images: r.images, maps: r.maps };
@@ -2562,6 +3734,7 @@
       blobs: new Map(), i: -1, mapId: undefined, seq: 0, playing: false, timer: 0, stash,
     };
     S.images = { ...S.images, ...cleanImages(data.images) };
+    toggleDice(false);
     document.body.classList.add('replaying');
     tokenLayer.replaceChildren();
     $('rpBar').hidden = false;
@@ -2624,7 +3797,13 @@
     refreshHits(null, !forward);
     renderNotes();
     drawReplayTrail();
+    showReplayRoll();
     renderReplayUI();
+  }
+  function showReplayRoll() {
+    const r = rp && rp.i > 0 ? cleanRoll(rp.steps[rp.i - 1].d.roll) : null;
+    $('rpRoll').hidden = !r;
+    if (r) fillRoll($('rpRoll'), r); // new elements each time, so the pop plays again
   }
   // reuse token elements so moves glide instead of jumping
   function syncReplayTokens(popNew) {
@@ -2657,7 +3836,7 @@
     rpSvg.replaceChildren();
     if (!rp || rp.i < 1) return;
     const c = rp.steps[rp.i - 1].d.tokens;
-    if (!c) return;
+    if (!c || gridTypeOf(rp.states[rp.i - 1].grid) !== gridTypeOf(S.grid)) return;
     const prev = new Map((rp.states[rp.i - 1].tokens || []).map((t) => [t.id, t]));
     const half = (t) => (num(t.size, 1) * S.grid.size) / 2;
     const center = (t) => { const p = cellsToPx(num(t.x, 0), num(t.y, 0)); return { x: p.x + half(t), y: p.y + half(t) }; };
@@ -2733,6 +3912,7 @@
     const st = rp.stash;
     rp = null;
     document.body.classList.remove('replaying');
+    $('rpRoll').hidden = true;
     $('rpBar').hidden = true;
     $('rpPanel').hidden = true;
     rpSvg.replaceChildren();
@@ -2754,27 +3934,31 @@
     const w = t.size * S.grid.size;
     const o = cellsToPx(d.startX, d.startY), p = cellsToPx(target.x, target.y);
     Object.assign(originGhost.style, { display: 'block', left: o.x + 'px', top: o.y + 'px', width: w + 'px', height: w + 'px' });
-    if (S.grid.snap && !free) Object.assign(snapGhost.style, { display: 'block', left: p.x + 'px', top: p.y + 'px', width: w + 'px', height: w + 'px' });
+    if (isHex()) { // show the exact hexes it will fill
+      snapGhost.style.display = 'none';
+      hexGhost.style.display = S.grid.snap && !free ? 'block' : 'none';
+      hexGhost.setAttribute('d', hexFootprintPath({ x: target.x, y: target.y, size: t.size }));
+    } else if (S.grid.snap && !free) Object.assign(snapGhost.style, { display: 'block', left: p.x + 'px', top: p.y + 'px', width: w + 'px', height: w + 'px' });
     else snapGhost.style.display = 'none';
     moveLine.style.display = 'block';
     moveLine.setAttribute('x1', o.x + w / 2); moveLine.setAttribute('y1', o.y + w / 2);
     moveLine.setAttribute('x2', p.x + w / 2); moveLine.setAttribute('y2', p.y + w / 2);
     const sq = Math.round(squaresBetween(target.x - d.startX, target.y - d.startY) * 10) / 10;
     const ft = S.grid.feet > 0 ? ` · ${Math.round(sq * S.grid.feet * 10) / 10} ft` : '';
-    moveLabel.textContent = `${sq} sq${ft}`;
+    moveLabel.textContent = cellsText(sq) + ft;
     const cur = cellsToPx(t.x, t.y);
     Object.assign(moveLabel.style, { display: 'block', left: cur.x + w / 2 + 'px', top: cur.y - 8 / S.view.z + 'px' });
     return target;
   }
   function hideGuides() {
-    originGhost.style.display = snapGhost.style.display = moveLabel.style.display = moveLine.style.display = 'none';
+    originGhost.style.display = snapGhost.style.display = hexGhost.style.display = moveLabel.style.display = moveLine.style.display = 'none';
   }
 
   function onPointerDown(e) {
     if (drag || e.target.closest('.hud')) return;
     if (e.target.closest('.note, .bubble') && !placing && !calibrating && !rp) return; // notes and bubbles handle their own pointer events
     const ae = document.activeElement;
-    if (ae && ae !== document.body && (!viewport.contains(ae) || ae.closest('.note, .bubble'))) ae.blur();
+    if (ae && ae !== document.body && (!viewport.contains(ae) || ae.closest('.note, .bubble, .dice'))) ae.blur();
     const w = toWorld(e.clientX, e.clientY);
     // while watching a replay everything is read-only: dragging anywhere just pans
     const tokEl = rp ? null : e.target.closest('.token');
@@ -2845,7 +4029,7 @@
       drag.moved = true;
       const tp = tplById(drag.id);
       let x = drag.startX + (w.x - drag.px) / S.grid.size, y = drag.startY + (w.y - drag.py) / S.grid.size;
-      if (S.grid.snap && !(e.altKey || e.shiftKey)) { x = snapHalf(x); y = snapHalf(y); }
+      if (S.grid.snap && !(e.altKey || e.shiftKey)) ({ x, y } = snapPoint(x, y));
       tp.x = x; tp.y = y;
       scheduleFrame(() => { renderTemplates(); refreshHits(); });
     } else if (drag.kind === 'tpl-rotate') {
@@ -2927,47 +4111,70 @@
     calibrating = true;
     viewport.classList.add('calibrating');
     $('calibBtn').classList.add('active');
-    const n = clamp(parseInt($('calibN').value, 10) || 1, 1, 50);
-    $('calibHintN').textContent = `${n} × ${n}`;
+    syncCalibHint();
     $('calibHint').hidden = false;
+  }
+  const calibCount = () => clamp(parseInt($('calibN').value, 10) || 1, 1, 50);
+  function syncCalibHint() {
+    const n = calibCount(), flat = S.grid.type === 'hexflat';
+    $('calibHintN').textContent = isHex() ? String(n) : `${n} × ${n}`;
+    $('calibHintWhat').textContent = !isHex() ? 'map square(s)'
+      : n === 1 ? 'map hex, touching all its sides' : `map hexes ${flat ? 'stacked in a column' : 'side by side in a row'}`;
   }
   function stopCalibrate() {
     calibrating = false;
     viewport.classList.remove('calibrating');
     $('calibBtn').classList.remove('active');
     $('calibHint').hidden = true;
-    calibRect.style.display = 'none';
+    calibRect.style.display = hexGhost.style.display = 'none';
   }
   function updateCalibRect() {
     const d = drag;
-    const n = clamp(parseInt($('calibN').value, 10) || 1, 1, 50);
+    const n = calibCount();
     const x = Math.min(d.sx, d.ex), y = Math.min(d.sy, d.ey);
     const w = Math.abs(d.ex - d.sx), h = Math.abs(d.ey - d.sy);
     const lw = 1.5 / S.view.z;
+    if (isHex()) { // preview the hexes inside the box, stretched to fit it
+      const flat = S.grid.type === 'hexflat', cw = flat ? w : w / n, ch = flat ? h / n : h;
+      const kx = flat ? cw / (2 * HEX_R) : cw, ky = flat ? ch : ch / (2 * HEX_R);
+      let p = '';
+      for (let i = 0; i < n; i++) p += hexPathAt(x + cw * (flat ? 0.5 : i + 0.5), y + ch * (flat ? i + 0.5 : 0.5), kx, ky);
+      hexGhost.setAttribute('d', p);
+      hexGhost.style.display = 'block';
+    }
     Object.assign(calibRect.style, {
       display: 'block', left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px',
-      backgroundImage: n > 1
+      backgroundImage: n > 1 && !isHex()
         ? `linear-gradient(to right, rgba(226,173,85,.9) ${lw}px, transparent ${lw}px), linear-gradient(to bottom, rgba(226,173,85,.9) ${lw}px, transparent ${lw}px)`
         : 'none',
       backgroundSize: `${w / n}px ${h / n}px`,
     });
   }
   function finishCalibrate(d) {
-    const n = clamp(parseInt($('calibN').value, 10) || 1, 1, 50);
+    const n = calibCount();
     const x = Math.min(d.sx, d.ex), y = Math.min(d.sy, d.ey);
     const w = Math.abs(d.ex - d.sx), h = Math.abs(d.ey - d.sy);
     if (w * S.view.z < 8 || h * S.view.z < 8) {
-      calibRect.style.display = 'none';
-      return toast('Drag a box over the square(s) — that was too small.');
+      calibRect.style.display = hexGhost.style.display = 'none';
+      return toast(`Drag a box over the ${isHex() ? 'hex(es)' : 'square(s)'} — that was too small.`);
     }
-    const size = (w + h) / 2 / n;
+    let size = (w + h) / 2 / n;
+    if (isHex()) {
+      const box = hexXY(w, h); // n hexes long, and one hex from corner to corner the other way
+      size = (box.x + box.y * HEX_ROW) / (n + 1);
+      const first = hexXY(x + w / 2, y + h / 2); // line the middle of the box up with the middle of the row
+      const off = hexXY(mod(first.x - (n * size) / 2, size), mod(first.y - HEX_R * size, 2 * HEX_ROW * size));
+      S.grid.offX = round2(off.x);
+      S.grid.offY = round2(off.y);
+    } else {
+      S.grid.offX = round2(mod(x, size));
+      S.grid.offY = round2(mod(y, size));
+    }
     S.grid.size = round2(size);
-    S.grid.offX = round2(mod(x, size));
-    S.grid.offY = round2(mod(y, size));
     S.grid.show = true;
     stopCalibrate();
     syncGridInputs(); gridChanged();
-    toast(`Grid set to ${round2(size)} px squares. Nudge the offsets if it’s slightly off.`, 3500);
+    toast(`Grid set to ${round2(size)} px ${isHex() ? 'hexes' : 'squares'}. Nudge the offsets if it’s slightly off.`, 3500);
   }
 
   // ------------------------------------------------------------------ sidebar collapse
@@ -2980,9 +4187,9 @@
   }
 
   // ------------------------------------------------------------------ UI wiring
-  function buildSwatches(container, onPick) {
+  function buildSwatches(container, onPick, colors = SWATCHES) {
     container.replaceChildren();
-    for (const c of SWATCHES) {
+    for (const c of colors) {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'swatch';
@@ -3007,7 +4214,7 @@
     };
   }
   function fillSizeSelect(sel, value) {
-    sel.replaceChildren(...SIZES.map((s) => new Option(s.label, String(s.v))));
+    sel.replaceChildren(...SIZES.map((s) => new Option(sizeLabel(s.v), String(s.v))));
     sel.value = String(value);
   }
   function updateAddPreview() {
@@ -3048,10 +4255,16 @@
     $('gridSnap').addEventListener('change', (e) => { S.grid.snap = e.target.checked; changed(); });
     $('gridDiag').addEventListener('change', (e) => { S.grid.diag = e.target.value; changed(); });
     $('calibBtn').addEventListener('click', () => (calibrating ? stopCalibrate() : startCalibrate()));
-    $('calibN').addEventListener('input', () => {
-      const n = clamp(parseInt($('calibN').value, 10) || 1, 1, 50);
-      $('calibHintN').textContent = `${n} × ${n}`;
-    });
+    $('calibN').addEventListener('input', syncCalibHint);
+    for (const [type, g] of Object.entries(GRID_TYPES)) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.type = type;
+      b.setAttribute('role', 'radio');
+      b.innerHTML = `<svg class="tpl-icon" viewBox="0 0 16 16" aria-hidden="true">${g.icon}</svg>${g.label}`;
+      b.addEventListener('click', () => setGridType(type));
+      $('gridType').appendChild(b);
+    }
 
     // add tokens
     addSwatches = buildSwatches($('addSwatches'), (c) => { addColor = c; addSwatches.set(c); updateAddPreview(); });
@@ -3066,6 +4279,12 @@
     });
     $('addPicClear').addEventListener('click', () => { addImg = null; updateAddPreview(); });
     $('addBtn').addEventListener('click', addTokens);
+    $('addFileBtn').addEventListener('click', () => $('addFileInput').click());
+    $('addFileInput').addEventListener('change', (e) => {
+      const f = e.target.files[0];
+      e.target.value = '';
+      if (f) addCharacters(f);
+    });
     $('addName').addEventListener('keydown', (e) => { if (e.key === 'Enter') addTokens(); });
     $('addCount').addEventListener('keydown', (e) => { if (e.key === 'Enter') addTokens(); });
     updateAddPreview();
@@ -3180,6 +4399,20 @@
       const x = e.target.closest('.x');
       if (x && selectedId) removeTokenLabel(selectedId, x.dataset.id);
     });
+    $('edAddRoll').addEventListener('change', (e) => {
+      const pick = e.target.value;
+      e.target.value = '';
+      if (pick) addTokenRolls(pick);
+    });
+    $('edRolls').addEventListener('click', (e) => {
+      const x = e.target.closest('.x'), t = byId(selectedId);
+      if (x && t) setTokenRolls(t, (t.rolls || []).filter((id) => id !== x.dataset.id));
+    });
+    $('rollMenuList').addEventListener('click', (e) => {
+      const li = e.target.closest('li'), r = li && savedRollById(li.dataset.id);
+      if (r) roll(r);
+    });
+    new ResizeObserver(placeRollMenu).observe(viewport);
     $('edDup').addEventListener('click', duplicateSelected);
     $('edSay').addEventListener('click', () => openBubble(selectedId, 'speech'));
     $('edThink').addEventListener('click', () => openBubble(selectedId, 'thought'));
@@ -3272,13 +4505,25 @@
       const b = noteBtn('note-swatch', `${name} note`);
       b.dataset.color = c;
       b.style.setProperty('--c', c);
-      b.classList.toggle('on', c === noteColor);
-      b.addEventListener('click', () => {
-        noteColor = c;
-        for (const x of noteSw.children) x.classList.toggle('on', x === b);
-      });
+      b.addEventListener('click', () => pickNoteColor(c));
       noteSw.appendChild(b);
     }
+    const notePick = document.createElement('input');
+    notePick.type = 'color';
+    notePick.className = 'note-swatch';
+    notePick.title = 'Any other color';
+    notePick.setAttribute('aria-label', 'Any other color for new notes');
+    notePick.addEventListener('input', () => pickNoteColor(notePick.value));
+    const noteCustom = document.createElement('label');
+    noteCustom.className = 'note-custom';
+    noteCustom.append('Custom', notePick);
+    noteSw.appendChild(noteCustom);
+    function pickNoteColor(c) {
+      noteColor = notePick.value = c;
+      const known = NOTE_COLORS.some((x) => x[1] === c);
+      for (const x of noteSw.querySelectorAll('.note-swatch')) x.classList.toggle('on', x === notePick ? !known : x.dataset.color === c);
+    }
+    pickNoteColor(noteColor);
     $('noteAddBtn').addEventListener('click', () => addNote());
     $('noteHudBtn').addEventListener('click', () => { if (!rp) addNote(); });
     $('showNotes').addEventListener('change', (e) => { S.showNotes = e.target.checked; renderNotes(); changed(); });
@@ -3288,7 +4533,9 @@
       if (e.target.closest('.del')) return deleteNote(li.dataset.id);
       const n = noteById(li.dataset.id);
       if (!S.showNotes) { S.showNotes = true; $('showNotes').checked = true; renderNotes(); changed(); }
-      centerOnNote(n); flashNote(n.id); focusNote(n.id);
+      centerOnNote(n); flashNote(n.id);
+      if (n.text.trim()) noteEls.get(n.id).querySelector('.note-view').focus({ preventScroll: true }); // Enter starts typing
+      else focusNote(n.id);
     });
     $('clearNotesBtn').addEventListener('click', () => {
       if (!S.notes.length) return;
@@ -3312,6 +4559,8 @@
     window.addEventListener('resize', renderNotes); // keep pinned notes on screen
     // typing in a note near the edge must never scroll the map container itself
     for (const el of [viewport, noteHud]) el.addEventListener('scroll', () => { el.scrollLeft = 0; el.scrollTop = 0; });
+
+    bindDice();
 
     // encounter recording
     $('recStartBtn').addEventListener('click', startRecording);
@@ -3366,10 +4615,10 @@
     viewport.addEventListener('pointermove', onPointerMove);
     viewport.addEventListener('pointerup', onPointerUp);
     viewport.addEventListener('pointercancel', onPointerUp);
-    viewport.addEventListener('contextmenu', (e) => { if (!e.target.closest('.hud, .note-text, .bubble-text')) e.preventDefault(); });
+    viewport.addEventListener('contextmenu', (e) => { if (!e.target.closest('.hud, .note-text, .note-view, .bubble-text')) e.preventDefault(); });
     viewport.addEventListener('wheel', (e) => {
       if (e.target.closest('.hud')) return;
-      const ta = e.target.closest('.note-text');
+      const ta = e.target.closest('.note-text, .note-view');
       if (ta && ta.scrollHeight > ta.clientHeight + 1) return; // let a long note scroll
       e.preventDefault();
       let dy = e.deltaY;
@@ -3481,7 +4730,8 @@
       case 'Escape':
         if (placing) stopPlacing();
         else if (calibrating) stopCalibrate();
-        else { select(null); selectTpl(null); if (selectedLblId) selectLabel(null); }
+        else if (selectedId || selectedTplId || selectedLblId) { select(null); selectTpl(null); if (selectedLblId) selectLabel(null); }
+        else toggleDice(false);
         break;
       case 'l': case 'L':
         S.showLabels = !S.showLabels; $('showLabels').checked = S.showLabels;
@@ -3493,6 +4743,7 @@
       case 'r': case 'R':
         rotateTemplate(e.shiftKey ? -15 : 15);
         break;
+      case 'd': case 'D': toggleDice(); break;
       case 'f': case 'F': fitMap(); break;
       case 'g': case 'G':
         S.grid.show = !S.grid.show; $('gridShow').checked = S.grid.show; renderGrid(); changed();
@@ -3532,6 +4783,10 @@
       S.showLabels = st.showLabels !== false;
       S.notes = (Array.isArray(st.notes) ? st.notes : []).map(cleanNote).filter(Boolean);
       S.showNotes = st.showNotes !== false;
+      S.rollGroups = cleanRollGroups(st.rollGroups);
+      S.savedRolls = cleanSavedRolls(st.savedRolls, S.rollGroups);
+      pruneTokenRolls();
+      renderSavedRolls();
       if (st.view && Number.isFinite(st.view.z)) S.view = { x: num(st.view.x, 0), y: num(st.view.y, 0), z: clamp(st.view.z, 0.03, 12) };
     }
     syncGridInputs();

@@ -38,10 +38,10 @@
         <details class="sub">
           <summary>Blank battlefield</summary>
           <div class="blank-row">
-            <input id="blankW" type="number" min="1" max="200" value="30" aria-label="Width in squares">
+            <input id="blankW" type="number" min="1" max="200" value="30" aria-label="Columns">
             <span>×</span>
-            <input id="blankH" type="number" min="1" max="200" value="20" aria-label="Height in squares">
-            <span class="muted">sq</span>
+            <input id="blankH" type="number" min="1" max="200" value="20" aria-label="Rows">
+            <span class="muted cell-many">squares</span>
             <input id="blankColor" type="color" value="#cfc4a8" title="Ground color">
             <button id="blankBtn" class="btn small">Create</button>
           </div>
@@ -51,24 +51,25 @@
       <!-- GRID -->
       <section class="panel">
         <h2>Grid <label class="toggle"><input id="gridShow" type="checkbox"> Show</label></h2>
+        <div id="gridType" class="seg three" role="radiogroup" aria-label="Grid shape"></div>
         <div class="fields three">
-          <label class="field">Square (px)<input id="gridSize" type="number" min="4" max="2000" step="0.1"></label>
+          <label class="field"><span><span id="gridSizeName">Square</span> (px)</span><input id="gridSize" type="number" min="4" max="2000" step="0.1"></label>
           <label class="field">Offset X<input id="gridOffX" type="number" step="0.1"></label>
           <label class="field">Offset Y<input id="gridOffY" type="number" step="0.1"></label>
         </div>
         <div class="calib">
           <button id="calibBtn" class="btn">Match map grid…</button>
-          <label class="muted">box covers <input id="calibN" type="number" min="1" max="50" value="1" aria-label="Squares across"> sq across</label>
+          <label class="muted">box covers <input id="calibN" type="number" min="1" max="50" value="1" aria-label="How many the box covers"> <span id="calibUnit">sq across</span></label>
         </div>
         <div class="fields three">
           <label class="field">Color<input id="gridColor" type="color"></label>
           <label class="field">Opacity<input id="gridOpacity" type="range" min="0.05" max="1" step="0.05"></label>
           <label class="field">Thickness<input id="gridWidth" type="range" min="0.5" max="4" step="0.5"></label>
         </div>
-        <label class="check"><input id="gridSnap" type="checkbox"> Snap tokens to squares <span class="muted">(hold Alt or Shift to place freely)</span></label>
+        <label class="check"><input id="gridSnap" type="checkbox"> <span>Snap tokens to <span class="cell-many">squares</span></span> <span class="muted">(hold Alt or Shift to place freely)</span></label>
         <div class="fields two">
-          <label class="field">Feet per square<input id="gridFeet" type="number" min="0" step="1"></label>
-          <label class="field">Diagonals
+          <label class="field"><span>Feet per <span class="cell-one">square</span></span><input id="gridFeet" type="number" min="0" step="1"></label>
+          <label class="field" id="gridDiagField">Diagonals
             <select id="gridDiag">
               <option value="equal">Count as 1</option>
               <option value="alt">Alternate 1 / 2</option>
@@ -94,6 +95,8 @@
           <input id="addPicInput" type="file" accept="image/*" hidden>
         </div>
         <button id="addBtn" class="btn primary wide">Add to map</button>
+        <button id="addFileBtn" class="btn small ghost" title="Puts the tokens from a saved scene file on this map, with their pictures, labels and saved rolls">Add characters from file…</button>
+        <input id="addFileInput" type="file" accept=".json,application/json" hidden>
       </section>
 
       <!-- AREA TEMPLATES -->
@@ -117,7 +120,7 @@
         <label class="field">A token is hit when the area covers
           <select id="hitRule">
             <option value="touch">any part of its space</option>
-            <option value="half">half of one of its squares</option>
+            <option value="half" id="hitHalf">half of one of its squares</option>
             <option value="center">its center point</option>
           </select>
         </label>
@@ -172,7 +175,8 @@
           <div id="noteSwatches" class="note-swatches" aria-label="Color for new notes"></div>
           <button id="noteAddBtn" class="btn small primary">+ Add note</button>
         </div>
-        <p class="meta">Or double-click an empty spot on the map. Drag a note by its top strip, resize it from the corner, and pin it to keep it on screen while you pan and zoom.</p>
+        <p class="meta">Or double-click an empty spot on the map. Drag a note by its top strip, pull its corner to any size, and pin it to keep it on screen while you pan and zoom.</p>
+        <p class="meta">Notes understand Markdown: see <b>Controls &amp; shortcuts</b> below.</p>
         <ul id="noteList" class="token-list note-list" hidden></ul>
         <button id="clearNotesBtn" class="btn small ghost danger" hidden>Remove all notes</button>
       </section>
@@ -182,7 +186,7 @@
         <h2>Encounter recording</h2>
         <div id="recIdle" class="rec-box">
           <button id="recStartBtn" class="btn wide rec-start"><span class="rec-dot"></span>Record encounter</button>
-          <p class="meta">Writes down every token, template, label, note and speech bubble change as a list of moves, like a chess score sheet. Watch it again later from the saved file.</p>
+          <p class="meta">Writes down every token, template, label, note and speech bubble change, and every dice roll, as a list of moves, like a chess score sheet. Watch it again later from the saved file.</p>
         </div>
         <div id="recActive" class="rec-box" hidden>
           <div class="rec-status"><span class="rec-dot live"></span>Recording · <b id="recCount">0 moves</b></div>
@@ -204,7 +208,8 @@
       <!-- SCENE -->
       <section class="panel">
         <h2>Scene</h2>
-        <p class="meta">Your map, grid, tokens, templates, labels and notes autosave in this browser. Save a scene file to keep an encounter for later or move it to another computer.</p>
+        <p class="meta">Your map, grid, tokens, templates, labels, notes and saved dice rolls autosave in this browser. Save a scene file to keep an encounter for later or move it to another computer.</p>
+        <p class="meta">Opening a scene file replaces what’s on the map. To bring in only its characters, use <b>Add characters from file…</b> under Add tokens.</p>
         <div class="row">
           <button id="exportBtn" class="btn">Save scene file</button>
           <button id="importBtn" class="btn">Open scene file</button>
@@ -217,7 +222,7 @@
         <dl>
           <dt>Pan</dt><dd>Drag empty space · or hold <kbd>Space</kbd> / middle-drag</dd>
           <dt>Zoom</dt><dd>Mouse wheel · <kbd>+</kbd> <kbd>−</kbd> · <kbd>F</kbd> fit map</dd>
-          <dt>Move token</dt><dd>Drag it · arrow keys move 1 square</dd>
+          <dt>Move token</dt><dd>Drag it · arrow keys move 1 <span class="cell-one">square</span></dd>
           <dt>Free place</dt><dd>Hold <kbd>Alt</kbd> or <kbd>Shift</kbd> while dropping</dd>
           <dt>Duplicate</dt><dd><kbd>Ctrl</kbd>+<kbd>D</kbd></dd>
           <dt>Delete</dt><dd><kbd>Del</kbd></dd>
@@ -227,10 +232,13 @@
           <dt>Token picture</dt><dd>Drop an image file onto a token</dd>
           <dt>Area template</dt><dd><kbd>T</kbd> places one · click a template to select it</dd>
           <dt>Aim / rotate</dt><dd>Drag the white handle · <kbd>R</kbd> / <kbd>Shift</kbd>+<kbd>R</kbd> turns 15°</dd>
-          <dt>Move template</dt><dd>Drag it once selected · arrow keys move 1 square</dd>
+          <dt>Move template</dt><dd>Drag it once selected · arrow keys move 1 <span class="cell-one">square</span></dd>
           <dt>Replay</dt><dd><kbd>←</kbd> <kbd>→</kbd> step · <kbd>Space</kbd> play/pause · <kbd>Home</kbd> / <kbd>End</kbd></dd>
           <dt>Notes</dt><dd><b>+ Note</b> (bottom right) or double-click the map · drag the top strip · pin keeps it on screen</dd>
+          <dt>Note text (Markdown)</dt><dd class="md-help"><div><code># Heading</code> up to ######</div><div><code>**bold**</code></div><div><code>*italic*</code></div><div><code>~~struck out~~</code></div><div><code>- list</code></div><div><code>1. numbered list</code></div><div><code>- [ ] checkbox</code> tick it by clicking</div><div><code>&gt; quote</code></div><div><code>---</code> divider</div><div><code>`monospace`</code></div><div><code>```</code> above and below: monospace block</div><div><code>[name](https://…)</code> link</div><div><code>| a | b |</code> table: put |---|---| under the first row</div></dd>
           <dt>Speech</dt><dd>Double-click a token · or select it and press <kbd>Enter</kbd> (speech) / <kbd>Shift</kbd>+<kbd>Enter</kbd> (thought). In the bubble: <kbd>Enter</kbd> done · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line · <kbd>Esc</kbd> cancel</dd>
+          <dt>Dice</dt><dd><b>Dice</b> (bottom right) or <kbd>D</kbd> · click a die to roll it · <b>+ Roll</b> there saves a roll with a label and color, click it to roll it again · <b>+ Group</b> groups saved rolls, with a <b>Roll all</b> button</dd>
+          <dt>Token rolls</dt><dd>Select a token and use <b>+ Add roll</b> in its card · its rolls then show as buttons beside it whenever it’s selected</dd>
           <dt>Labels</dt><dd>Drag from the sidebar onto a token or template · remove with × in the token card · <kbd>L</kbd> shows/hides</dd>
         </dl>
       </details>
@@ -251,6 +259,7 @@
       <div id="guideLayer" aria-hidden="true">
         <div id="originGhost" class="mv-ghost origin"></div>
         <div id="snapGhost" class="mv-ghost snap"></div>
+        <svg id="hexGhostSvg" width="1" height="1"><path id="hexGhost"/></svg>
         <div id="moveLabel" class="move-label"></div>
         <div id="calibRect"></div>
       </div>
@@ -266,7 +275,7 @@
     </div>
 
     <div id="calibHint" class="hud banner" hidden>
-      Drag a box over exactly <b id="calibHintN">1 × 1</b> map square(s). Then fine-tune with the numbers. <kbd>Esc</kbd> cancels.
+      Drag a box over exactly <b id="calibHintN">1 × 1</b> <span id="calibHintWhat">map square(s)</span>. Then fine-tune with the numbers. <kbd>Esc</kbd> cancels.
     </div>
 
     <div id="placeHint" class="hud banner" hidden>
@@ -274,6 +283,11 @@
     </div>
 
     <button id="expandBtn" class="hud icon-btn expand" title="Show panel (Tab)" aria-label="Show panel">&raquo;</button>
+
+    <div id="rollMenu" class="hud roll-menu" hidden>
+      <div id="rollMenuResults" class="rm-results" aria-live="polite"></div>
+      <ul id="rollMenuList" class="saved-rolls"></ul>
+    </div>
 
     <div id="editor" class="hud editor" hidden>
       <div class="ed-head">
@@ -291,6 +305,10 @@
       <div class="ed-lbls">
         <div id="edLabels" class="ed-lbl-pills"></div>
         <select id="edAddLabel" class="lbl-add" aria-label="Add a label"></select>
+      </div>
+      <div class="ed-lbls ed-rolls">
+        <div id="edRolls" class="ed-lbl-pills"></div>
+        <select id="edAddRoll" class="lbl-add" aria-label="Add a saved dice roll" title="Put a saved dice roll on this token, to roll it from the map"></select>
       </div>
       <div class="ed-row ed-say">
         <button id="edSay" class="btn small" title="Speech bubble (Enter)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3h11v7.5H8l-3.5 2.8v-2.8h-2Z"/></svg>Say…</button>
@@ -355,6 +373,66 @@
       <div id="rpDesc" class="rp-desc" aria-live="polite"></div>
     </div>
 
+    <div id="rpRoll" class="hud dice-result rp-roll" hidden></div>
+
+    <div id="diceTray" class="hud dice" role="group" aria-label="Dice" hidden>
+      <div class="dice-head">
+        <b>Dice</b>
+        <button id="diceClear" class="btn small ghost" title="Empties the list of results. Saved rolls stay." hidden>Clear results</button>
+        <button id="diceClose" class="icon-btn" title="Close (D)" aria-label="Close dice">&times;</button>
+      </div>
+      <!-- the tray grows upwards, so everything you click on stays below the results and never moves -->
+      <div id="diceLog" class="dice-log" role="log" aria-label="Results, newest last" hidden></div>
+      <div id="diceNone" class="dice-result none">Click a die to roll it.</div>
+      <div class="dice-saved-head"><span>Saved rolls</span><button type="button" id="rollNew" class="link" title="Save a roll with a label, to roll it again with one click">+ Roll</button><button type="button" id="groupNew" class="link" title="Make a named group of saved rolls">+ Group</button></div>
+      <p id="savedNone" class="meta">Give a roll a label, like “Kren: initiative”, and roll it again with one click.</p>
+      <ul id="savedRolls" class="saved-rolls" aria-label="Saved rolls" hidden></ul>
+      <form id="rollForm" class="roll-form" autocomplete="off" hidden>
+        <b id="srTitle">New saved roll</b>
+        <label class="field">Label<input id="srName" type="text" maxlength="60" placeholder="e.g. Kren: initiative roll"></label>
+        <div class="dice-opts">
+          <div class="field"><label for="srN">How many</label>
+            <div class="stepper"><button type="button" class="icon-btn" data-step="srN" data-by="-1" aria-label="One die fewer">&minus;</button><input id="srN" type="number" min="1" max="50" value="1"><button type="button" class="icon-btn" data-step="srN" data-by="1" aria-label="One die more">+</button></div>
+          </div>
+          <div class="field"><label for="srMod">Add or subtract</label>
+            <div class="stepper"><button type="button" class="icon-btn" data-step="srMod" data-by="-1" aria-label="Modifier down">&minus;</button><input id="srMod" type="text" inputmode="text" maxlength="5" value="0"><button type="button" class="icon-btn" data-step="srMod" data-by="1" aria-label="Modifier up">+</button></div>
+          </div>
+        </div>
+        <div id="srDice" class="die-pick" role="radiogroup" aria-label="Die"></div>
+        <div class="field">Color<div id="srColors" class="swatches"></div></div>
+        <div class="field"><label for="srGroup">Group</label>
+          <div class="group-pick"><select id="srGroup"></select><input id="srGroupName" type="text" maxlength="60" placeholder="e.g. Initiative" aria-label="Name of the new group" hidden></div>
+        </div>
+        <div class="roll-form-btns">
+          <button type="submit" id="srSave" class="btn small primary">Save</button>
+          <button type="button" id="srCancel" class="btn small ghost">Cancel</button>
+          <button type="button" id="srDelete" class="btn small ghost danger" hidden>Delete</button>
+        </div>
+      </form>
+      <form id="groupForm" class="roll-form" autocomplete="off" hidden>
+        <b id="sgTitle">New group</b>
+        <label class="field">Name<input id="sgName" type="text" maxlength="60" placeholder="e.g. Initiative"></label>
+        <p id="sgNone" class="meta">You have no saved rolls yet. You can pick this group when you save one.</p>
+        <div id="sgPick" class="field">Rolls in this group<div id="sgList" class="group-list" role="group" aria-label="Rolls in this group"></div></div>
+        <div class="roll-form-btns">
+          <button type="submit" id="sgSave" class="btn small primary">Save group</button>
+          <button type="button" id="sgCancel" class="btn small ghost">Cancel</button>
+          <button type="button" id="sgDelete" class="btn small ghost danger" title="Its rolls stay in the list" hidden>Delete group</button>
+        </div>
+      </form>
+      <div id="diceMain" class="dice-main">
+      <div class="dice-opts">
+        <div class="field"><label for="diceN">How many</label>
+          <div class="stepper"><button type="button" class="icon-btn" data-step="diceN" data-by="-1" aria-label="One die fewer">&minus;</button><input id="diceN" type="number" min="1" max="50" value="1"><button type="button" class="icon-btn" data-step="diceN" data-by="1" aria-label="One die more">+</button></div>
+        </div>
+        <div class="field"><div class="dice-lab"><label for="diceMod">Add or subtract</label><button id="diceReset" class="link" title="Back to one die, no modifier" hidden>Reset</button></div>
+          <div class="stepper"><button type="button" class="icon-btn" data-step="diceMod" data-by="-1" aria-label="Modifier down">&minus;</button><input id="diceMod" type="text" inputmode="text" maxlength="5" value="0"><button type="button" class="icon-btn" data-step="diceMod" data-by="1" aria-label="Modifier up">+</button></div>
+        </div>
+      </div>
+      <div id="diceBtns" class="dice-btns"></div>
+      </div>
+    </div>
+
     <div class="hud zoom">
       <button id="zoomOut" class="icon-btn" title="Zoom out (−)" aria-label="Zoom out">&minus;</button>
       <button id="zoomReset" class="zoom-label" title="Zoom to 100%">100%</button>
@@ -363,6 +441,7 @@
       <button id="fitBtn" class="btn small ghost" title="Fit map to window (F)">Fit</button>
       <span class="sep"></span>
       <button id="noteHudBtn" class="btn small ghost" title="Add a sticky note (or double-click the map)">+ Note</button>
+      <button id="diceHudBtn" class="btn small ghost" title="Roll dice (D)" aria-expanded="false" aria-controls="diceTray">Dice</button>
     </div>
 
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
