@@ -17,6 +17,12 @@
     if (text != null) el.textContent = text;
     return el;
   }
+  // What we're running on. Both can change while the app is open: a laptop folds into a tablet, a tablet is turned.
+  const finger = matchMedia('(pointer: coarse)');      // used mostly by touch
+  const narrow = matchMedia('(max-width: 900px)');     // no room for the panel beside the map: it slides over it
+  // messages name the key to press; on a touch screen it's a button
+  const inTouch = (s) => (finger.matches ? s.replace('Ctrl+Z undoes it', 'Undo takes it back').replace('Ctrl+Z', 'Undo').replace('arrow keys', 'arrows') : s);
+
   // Buttons that open a hidden file input, and what to do with the file that's picked.
   function onPick(inputId, buttonIds, use) {
     const input = $(inputId);
@@ -1035,7 +1041,7 @@
     const tall = cards.map((c) => c.offsetHeight + 6);
     // Level with the token. There's always room kept above for a result, so the buttons don't move when you roll.
     const minY = EDGE + Math.max(CARD, tall.at(-1) || 0);
-    let y = Math.max(minY, Math.min(top + Math.max(0, (size - lh) / 2), vh - lh - 58));
+    let y = Math.max(minY, Math.min(top + Math.max(0, (size - lh) / 2), $('hudBar').offsetTop - 6 - lh));
     const tray = $('diceTray'), right = (tray.hidden ? vw : tray.offsetLeft) - EDGE;
     const pastCard = editor.offsetLeft + editor.offsetWidth + EDGE, cramped = pastCard + mw > right;
     if (!editor.hidden && y + lh > editor.offsetTop - EDGE && (cramped || left + size + GAP < pastCard)) {
@@ -1199,6 +1205,22 @@
     return out.startsWith('data:image/webp') ? out : c.toDataURL('image/png');
   }
 
+  // Tablets can't draw pictures as big as a PC can, and don't say so: the canvas just stays empty.
+  // Try the size we want, then smaller ones, until one really takes ink. sizeAt(k) -> { w, h, ... } at k times the size.
+  function canvasThatFits(sizeAt) {
+    for (let k = 1; k > 0.05; k *= 0.7) {
+      const size = sizeAt(k), c = document.createElement('canvas');
+      c.width = size.w; c.height = size.h;
+      const ctx = c.getContext('2d');
+      if (ctx) {
+        ctx.fillRect(size.w - 1, size.h - 1, 1, 1);
+        if (ctx.getImageData(size.w - 1, size.h - 1, 1, 1).data[3]) return { ...size, c, ctx };
+      }
+      c.width = c.height = 0;
+    }
+    throw new Error('This device ran out of room to draw that map.');
+  }
+
   // ------------------------------------------------------------------ map loading
   function loadImage(src) {
     return new Promise((res, rej) => {
@@ -1230,7 +1252,8 @@
     const meta = $('mapMeta'), row = $('pdfPageRow'), sel = $('pdfPage');
     const m = S.map;
     if (!m) {
-      meta.textContent = 'No map yet. Drag a file onto the window, paste an image, or start a blank battlefield.';
+      meta.textContent = finger.matches ? 'No map yet. Load a picture or a PDF, or start a blank battlefield.'
+        : 'No map yet. Drag a file onto the window, paste an image, or start a blank battlefield.';
       row.hidden = true;
       return;
     }
@@ -1285,11 +1308,10 @@
       const base = page.getViewport({ scale: 1 });
       // Render big enough to stay sharp when zoomed in, without blowing up memory.
       const scale = Math.min(6000 / Math.max(base.width, base.height), Math.sqrt(30e6 / (base.width * base.height)), 8);
-      const vp = page.getViewport({ scale });
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.floor(vp.width);
-      canvas.height = Math.floor(vp.height);
-      const ctx = canvas.getContext('2d');
+      const { vp, c: canvas, ctx } = canvasThatFits((k) => {
+        const at = page.getViewport({ scale: scale * k });
+        return { vp: at, w: Math.floor(at.width), h: Math.floor(at.height) };
+      });
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       await page.render({ canvasContext: ctx, viewport: vp }).promise;
@@ -1355,14 +1377,14 @@
     $('blankW').value = cols; $('blankH').value = rows;
     if (slow) toast('Making the map…', 0);
     const color = $('blankColor').value;
-    const cell = Math.min(70, Math.floor(12000 / Math.max(cols, rows)));
-    const c = document.createElement('canvas');
-    if (isHex()) { // every other row is shifted half a hex, and the rows overlap
-      const n = hexXY(cols, rows);
+    const best = Math.min(70, Math.floor(12000 / Math.max(cols, rows)));
+    const { c, ctx, cell } = canvasThatFits((k) => {
+      const cell = Math.max(4, Math.floor(best * k));
+      if (!isHex()) return { cell, w: cols * cell, h: rows * cell };
+      const n = hexXY(cols, rows); // every other row is shifted half a hex, and the rows overlap
       const dim = hexXY((n.x + (n.y > 1 ? 0.5 : 0)) * cell, ((n.y - 1) * HEX_ROW + 2 * HEX_R) * cell);
-      c.width = Math.ceil(dim.x); c.height = Math.ceil(dim.y);
-    } else { c.width = cols * cell; c.height = rows * cell; }
-    const ctx = c.getContext('2d');
+      return { cell, w: Math.ceil(dim.x), h: Math.ceil(dim.y) };
+    });
     ctx.fillStyle = color;
     ctx.fillRect(0, 0, c.width, c.height);
     // a little texture so it doesn't look like flat plastic
@@ -1409,7 +1431,7 @@
     document.body.appendChild(a);
     a.click();
     a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000); // a tablet asks first: the file must still be there when you say yes
   }
   async function exportScene() {
     try {
@@ -1624,7 +1646,7 @@
   // ------------------------------------------------------------------ toast
   let toastTimer = 0;
   function toast(msg, ms = 2200, isError = false) {
-    toastEl.textContent = msg;
+    toastEl.textContent = inTouch(msg);
     toastEl.classList.toggle('error', !!isError);
     toastEl.classList.add('show');
     clearTimeout(toastTimer);
@@ -1772,7 +1794,7 @@
             class: 'tpl-stem', x1: p.cx + (p.l / 2) * Math.cos(a), y1: p.cy + (p.l / 2) * Math.sin(a), x2: hx, y2: hy, 'stroke-width': 1.5 * iz,
           }));
         }
-        const h = svgEl('circle', { class: 'tpl-handle', cx: hx, cy: hy, r: 7 * iz, stroke: tp.color, 'stroke-width': 3 * iz });
+        const h = svgEl('circle', { class: 'tpl-handle', cx: hx, cy: hy, r: (finger.matches ? 11 : 7) * iz, stroke: tp.color, 'stroke-width': 3 * iz });
         h.dataset.id = tp.id;
         const tip = svgEl('title');
         tip.textContent = tp.kind === 'rect' ? 'Drag to rotate' : 'Drag to aim';
@@ -1957,6 +1979,7 @@
   }
   function startPlacing() {
     if (calibrating) stopCalibrate();
+    tuckPanel();
     placing = readTplForm();
     select(null); selectTpl(null);
     viewport.classList.add('placing');
@@ -2131,13 +2154,15 @@
   const lblGhost = mkEl('div', 'lbl-ghost');
   lblGhost.hidden = true;
   let lastLblDragEnd = 0;
-  function lblTargetAt(x, y) {
+  function lblTargetAt(x, y, touched = false) {
     const el = document.elementFromPoint(x, y);
     if (!el) return null;
     const tok = el.closest('#tokenLayer .token, #bubbleLayer .bubble, #tokenList li[data-id], #tplEdHits .chip');
     const tokId = tok ? tok.dataset.id : selectedId && el.closest('#editor') ? selectedId : null;
     if (tokId && byId(tokId)) return { ids: [tokId], what: byId(tokId).name };
     const tpl = el.closest('#tplSvg .tpl:not(.preview), #tplList li[data-id]');
+    const near = touched && viewport.contains(el) && !el.closest('.hud, .note') && tokenNear(toWorld(x, y)); // a fingertip is blunt
+    if (near) return { ids: [near.dataset.id], what: byId(near.dataset.id).name };
     const tplId = tpl ? tpl.dataset.id : selectedTplId && el.closest('#tplEditor') ? selectedTplId : null;
     if (tplId && tplById(tplId)) return { ids: hitsFor(tplId).map((t) => t.id), tplId, what: tplTitle(tplById(tplId)) };
     return null;
@@ -2157,7 +2182,7 @@
   function moveLblDrag(e) {
     const d = lblDrag;
     if (!d.started) {
-      if (Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 5) return;
+      if (Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < Math.max(5, slopOf(e))) return;
       const lb = lblById(d.id);
       if (!lb) return;
       d.started = true;
@@ -2169,8 +2194,9 @@
       document.body.classList.add('lbl-dragging');
       d.chip.classList.add('dragging');
     }
-    lblGhost.style.transform = `translate(${e.clientX + 14}px, ${e.clientY - 10}px)`;
-    const tg = lblTargetAt(e.clientX, e.clientY);
+    const touched = e.pointerType === 'touch';
+    lblGhost.style.transform = `translate(${e.clientX + (touched ? -20 : 14)}px, ${e.clientY - (touched ? 84 : 10)}px)`;
+    const tg = lblTargetAt(e.clientX, e.clientY, touched);
     const key = tg ? (tg.tplId || '') + ':' + tg.ids.join(',') : '';
     if (key === d.key) return;
     d.key = key;
@@ -2197,7 +2223,7 @@
     document.body.classList.remove('lbl-dragging');
     d.chip.classList.remove('dragging');
     markLblTarget(null);
-    const tg = cancel ? null : lblTargetAt(e.clientX, e.clientY);
+    const tg = cancel ? null : lblTargetAt(e.clientX, e.clientY, e.pointerType === 'touch');
     if (tg) applyLabel(d.id, tg.ids, tg.tplId ? tg.what : '');
     else renderLabelLib();
   }
@@ -2666,8 +2692,19 @@
     void el.offsetWidth;
     el.classList.add('flash');
   }
+  function doubleAt(x, y) { // double-click or double tap: a note on an empty spot, a token starts talking
+    // the map holds the pointer while you click, so the event lands on the map itself:
+    // look at what's really under the cursor
+    const hit = document.elementFromPoint(x, y);
+    if (rp || placing || calibrating || !hit || !viewport.contains(hit) || hit.closest('.hud, .note, .bubble')) return;
+    const w = toWorld(x, y), tok = hit.closest('.token') || (pointedWith === 'touch' && tokenNear(w));
+    if (tok) { openBubble(tok.dataset.id); return; }
+    if (hit.closest('.tpl, .tpl-handle')) return;
+    addNote(w);
+  }
   // at = world point for the note's top-left corner; default = centred in the view
   function addNote(at = null) {
+    tuckPanel();
     const z = S.view.z, sc = noteScale(), w = 200, h = 150;
     let tl = at;
     if (!tl) {
@@ -2745,7 +2782,7 @@
     const handle = e.currentTarget;
     noteDrag = {
       kind, id, handle, el: noteEls.get(id), pointerId: e.pointerId, sx: e.clientX, sy: e.clientY,
-      x: n.x, y: n.y, before: snapshot(), moved: false,
+      x: n.x, y: n.y, before: snapshot(), moved: false, slop: slopOf(e),
       // a pinned note is never drawn bigger than the window, so resize from the size you see
       w: n.pinned ? Math.min(n.w, viewport.clientWidth) : n.w, h: n.pinned ? Math.min(n.h, viewport.clientHeight) : n.h,
     };
@@ -2755,7 +2792,7 @@
     const d = noteDrag;
     if (!d || e.pointerId !== d.pointerId) return;
     const dx = e.clientX - d.sx, dy = e.clientY - d.sy;
-    if (!d.moved && Math.hypot(dx, dy) < 3) return;
+    if (!d.moved && Math.hypot(dx, dy) < d.slop) return;
     if (!d.moved) { d.moved = true; d.el.classList.add('dragging'); }
     const n = noteById(d.id);
     if (!n) return;
@@ -2770,9 +2807,19 @@
     }
     syncNoteEl(d.el, n);
   }
+  function cancelNoteDrag() { // put it back, see cancelDrag
+    const d = noteDrag;
+    if (!d) return;
+    noteDrag = null;
+    d.el.classList.remove('dragging');
+    const n = noteById(d.id), then = JSON.parse(d.before).notes.find((m) => m.id === d.id);
+    if (n && then) syncNoteEl(d.el, Object.assign(n, then));
+    recordSoon();
+  }
   function endNoteDrag(e) {
     const d = noteDrag;
     if (!d || e.pointerId !== d.pointerId) return;
+    if (e.type === 'pointercancel') return cancelNoteDrag();
     noteDrag = null;
     try { d.handle.releasePointerCapture(d.pointerId); } catch { /* already released */ }
     d.el.classList.remove('dragging');
@@ -3810,6 +3857,7 @@
   // ------------------------------------------------------------------ replay (read-only viewer)
   const rpSvg = $('rpSvg');
   async function startReplay(data) {
+    tuckPanel();
     if (!data || !data.start || typeof data.start !== 'object' || !Array.isArray(data.steps)) {
       return toast('That encounter file is damaged.', 4000, true);
     }
@@ -4056,6 +4104,7 @@
 
   function onPointerDown(e) {
     if (drag || e.target.closest('.hud')) return;
+    tuckPanel();
     if (e.target.closest('.note, .bubble') && !placing && !calibrating && !rp) return; // notes and bubbles handle their own pointer events
     const ae = document.activeElement;
     if (ae && ae !== document.body && (!viewport.contains(ae) || ae.closest('.note, .bubble, .dice'))) ae.blur();
@@ -4064,6 +4113,11 @@
     const tokEl = rp ? null : e.target.closest('.token');
     const handleEl = rp ? null : e.target.closest('.tpl-handle');
     const tplEl = !rp && !tokEl && !handleEl ? e.target.closest('.tpl:not(.preview)') : null;
+    if (e.pointerType === 'touch' && !tokEl && !handleEl && !rp) return pressNear(e, w, tplEl);
+    press(e, w, tokEl, handleEl, tplEl);
+  }
+  function press(e, w, tokEl, handleEl, tplEl) {
+    const was = { tok: selectedId, tpl: selectedTplId }, undoSteps = undoStack.length; // to go back to if it's called off
 
     if (placing && e.button === 0 && !spaceDown) {
       // drop the template; cones and lines keep the button held to aim
@@ -4113,9 +4167,113 @@
     } else {
       return;
     }
-    drag.pointerId = e.pointerId;
+    Object.assign(drag, { pointerId: e.pointerId, was, undoSteps, slop: slopOf(e) });
     try { viewport.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
     e.preventDefault();
+  }
+  const slopOf = (e) => (e.pointerType === 'touch' ? 8 : 3); // how far it can stray and still be a click: fingers wobble
+  // A fingertip is bigger than a token seen from far away: when it just misses, take the nearest one.
+  const REACH = 24; // pixels on screen
+  function tokenNear(w) {
+    let near = null, least = REACH;
+    for (const t of S.tokens) {
+      const p = cellsToPx(t.x + t.size / 2, t.y + t.size / 2), d = Math.hypot(w.x - p.x, w.y - p.y) * S.view.z;
+      if (d < least) { least = d; near = t; }
+    }
+    return near && tokenEl(near.id);
+  }
+  function pressNear(e, w, tplEl) {
+    const handle = viewport.querySelector('.tpl-handle');
+    if (handle) {
+      const r = handle.getBoundingClientRect();
+      if (Math.hypot(e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2) < REACH) return press(e, w, null, handle, null);
+    }
+    const onSelected = tplEl && tplEl.dataset.id === selectedTplId; // you're moving that area
+    const tokEl = placing || calibrating || onSelected ? null : tokenNear(w);
+    press(e, w, tokEl, null, tokEl ? null : tplEl);
+  }
+  // Puts everything back as it was before the drag: a second finger came down (you're zooming), or the system took over.
+  function cancelDrag() {
+    const d = drag;
+    if (!d) return;
+    drag = null;
+    viewport.classList.remove('panning');
+    cancelFrame();
+    if (d.kind === 'calibrate') calibRect.style.display = hexGhost.style.display = 'none';
+    else if (d.kind === 'token') {
+      const t = byId(d.id);
+      d.el.classList.remove('dragging');
+      hideGuides();
+      if (t) { t.x = d.startX; t.y = d.startY; positionTokenEl(d.el, t); }
+      refreshHits();
+      if (selectedId !== d.was.tok) { select(byId(d.was.tok) ? d.was.tok : null); if (d.was.tpl) selectTpl(d.was.tpl); }
+    } else if (d.placed) { // not where you wanted it: it's waiting to be placed again
+      S.templates = S.templates.filter((tp) => tp.id !== d.id);
+      undoStack.length = Math.min(undoStack.length, d.undoSteps);
+      selectedTplId = null;
+      templatesChanged();
+      startPlacing();
+    } else if (d.before) { // moving or turning an area
+      const now = tplById(d.id), then = JSON.parse(d.before).templates.find((tp) => tp.id === d.id);
+      if (now && then) Object.assign(now, then);
+      renderTemplates(); refreshHits(); renderTplEditor();
+    }
+    recordSoon();
+  }
+
+  // ------------------------------------------------------------------ touch: two fingers move and zoom the map, a double tap
+  const fingers = new Map(); // the fingers on the map: pointerId -> { x, y }
+  let pinch = null;          // the map follows two fingers, until the last one lifts: where they were, and the view then
+  let pointedWith = 'mouse'; // what last pressed on the map
+  function between(list) { // the middle of the first two fingers, and how far apart they are (0: there's only one)
+    const [a, b = a] = list;
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, gap: Math.hypot(a.x - b.x, a.y - b.y) };
+  }
+  function gripMap() { pinch = { ...between([...fingers.values()]), view: { ...S.view } }; }
+  function fingerDown(e) {
+    pointedWith = e.pointerType;
+    if (e.pointerType !== 'touch') return;
+    if (e.isPrimary) { fingers.clear(); pinch = null; } // a new touch: forget any finger whose lifting we missed
+    if (e.target.closest('.hud')) return;
+    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (fingers.size < 2) return; // one finger works like the mouse
+    e.stopImmediatePropagation(); e.preventDefault();
+    if (!pinch) { cancelDrag(); cancelNoteDrag(); }
+    for (const id of fingers.keys()) try { viewport.setPointerCapture(id); } catch { /* already lifted */ }
+    gripMap();
+  }
+  function fingerMove(e) {
+    const f = fingers.get(e.pointerId);
+    if (!f) return;
+    f.x = e.clientX; f.y = e.clientY;
+    if (!pinch) return;
+    e.stopImmediatePropagation();
+    const now = between([...fingers.values()]), r = viewport.getBoundingClientRect(), v = pinch.view;
+    const z = pinch.gap && now.gap ? clamp((v.z * now.gap) / pinch.gap, 0.03, 12) : v.z;
+    // the spot that was between your fingers stays between them
+    S.view = { z, x: now.x - r.left - ((pinch.x - r.left - v.x) / v.z) * z, y: now.y - r.top - ((pinch.y - r.top - v.y) / v.z) * z };
+    scheduleFrame(applyView);
+  }
+  function fingerUp(e) {
+    if (!fingers.delete(e.pointerId) || !pinch) return;
+    e.stopImmediatePropagation();
+    lastTap = null;
+    if (fingers.size) return gripMap(); // one finger left: it carries on moving the map
+    pinch = null;
+    applyView(); changed();
+  }
+  // Not every tablet turns two quick taps into a double-click, so look for them here.
+  let lastTap = null; // { x, y, at }
+  let tapFrom = null; // where this finger came down
+  function tapDown(e) { tapFrom = e.pointerType === 'touch' ? { x: e.clientX, y: e.clientY } : null; }
+  function tapUp(e) {
+    if (e.pointerType !== 'touch' || !tapFrom) return;
+    const tap = { x: e.clientX, y: e.clientY, at: e.timeStamp };
+    const still = Math.hypot(tap.x - tapFrom.x, tap.y - tapFrom.y) < slopOf(e);
+    const again = still && lastTap && tap.at - lastTap.at < 400 && Math.hypot(tap.x - lastTap.x, tap.y - lastTap.y) < REACH;
+    tapFrom = null;
+    lastTap = still && !again ? tap : null;
+    if (again) doubleAt(tap.x, tap.y);
   }
   function onPointerMove(e) {
     if (!drag) {
@@ -4125,7 +4283,7 @@
     if (e.pointerId !== drag.pointerId) return;
     if (drag.kind === 'tpl-move') {
       const w = toWorld(e.clientX, e.clientY);
-      if (!drag.moved && Math.hypot(w.x - drag.px, w.y - drag.py) * S.view.z < 3) return;
+      if (!drag.moved && Math.hypot(w.x - drag.px, w.y - drag.py) * S.view.z < drag.slop) return;
       drag.moved = true;
       const tp = tplById(drag.id);
       let x = drag.startX + (w.x - drag.px) / S.grid.size, y = drag.startY + (w.y - drag.py) / S.grid.size;
@@ -4143,13 +4301,13 @@
       scheduleFrame(() => { renderTemplates(); refreshHits(); renderTplEditor(); });
     } else if (drag.kind === 'pan') {
       const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
-      if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
+      if (Math.abs(dx) + Math.abs(dy) > drag.slop) drag.moved = true;
       S.view.x = drag.vx + dx;
       S.view.y = drag.vy + dy;
       applyView();
     } else if (drag.kind === 'token') {
       const w = toWorld(e.clientX, e.clientY);
-      if (!drag.moved && Math.hypot(w.x - drag.px, w.y - drag.py) * S.view.z < 3) return;
+      if (!drag.moved && Math.hypot(w.x - drag.px, w.y - drag.py) * S.view.z < drag.slop) return;
       if (!drag.moved) { drag.moved = true; drag.el.classList.add('dragging'); }
       const t = byId(drag.id);
       t.x = drag.startX + (w.x - drag.px) / S.grid.size;
@@ -4166,6 +4324,7 @@
   }
   function onPointerUp(e) {
     if (!drag || e.pointerId !== drag.pointerId) return;
+    if (e.type === 'pointercancel' && drag.kind !== 'pan') return cancelDrag();
     const d = drag;
     drag = null;
     recordSoon(); // a change made just before this press (e.g. finishing a bubble) waited for it to end
@@ -4181,7 +4340,7 @@
       hideGuides();
       if (!d.moved) return;
       const t = byId(d.id);
-      if (e.type !== 'pointercancel' && S.grid.snap && !e.altKey && !e.shiftKey) Object.assign(t, snapCells(t.x, t.y, t.size));
+      if (S.grid.snap && !e.altKey && !e.shiftKey) Object.assign(t, snapCells(t.x, t.y, t.size));
       positionTokenEl(d.el, t);
       cancelFrame();
       refreshHits();
@@ -4209,7 +4368,7 @@
   // ------------------------------------------------------------------ grid calibration
   function startCalibrate() {
     if (!S.map) return toast('Load a map first.');
-    stopPlacing();
+    stopPlacing(); tuckPanel();
     calibrating = true;
     viewport.classList.add('calibrating');
     $('calibBtn').classList.add('active');
@@ -4286,6 +4445,22 @@
     const after = viewport.getBoundingClientRect().left;
     S.view.x += before - after;
     applyView();
+  }
+
+  // On a narrow screen the panel slides over the map. It starts out of the way, and gets out of the way again
+  // when you turn to the map. Turning the tablet, or making the window wider, puts it back beside the map.
+  const tuckPanel = () => { if (narrow.matches && !document.body.classList.contains('collapsed')) toggleSidebar(true); };
+  let panelWasOpen = true; // when it last had its place beside the map
+  function panelFits() {
+    if (narrow.matches) panelWasOpen = !document.body.classList.contains('collapsed');
+    toggleSidebar(narrow.matches || !panelWasOpen);
+  }
+  // Phones: it works, but there's no room to enjoy it. Say so once.
+  function phoneNotice() {
+    if (!finger.matches || Math.min(screen.width, screen.height) >= 600) return;
+    try { if (localStorage.getItem('phoneNote')) return; } catch { /* no storage: say it every time */ }
+    $('phoneNote').addEventListener('close', () => { try { localStorage.setItem('phoneNote', 'seen'); } catch { /* same */ } });
+    $('phoneNote').showModal();
   }
 
   // ------------------------------------------------------------------ UI wiring
@@ -4383,7 +4558,7 @@
       if (e.target.closest('.del')) return deleteToken(li.dataset.id);
       const t = byId(li.dataset.id);
       select(t.id);
-      centerOn(t);
+      centerOn(t); tuckPanel();
     });
     $('tokenList').addEventListener('scroll', (e) => { listTop = e.target.scrollTop; drawRows(false); });
     $('tokenFind').addEventListener('input', (e) => findTokens(e.target.value));
@@ -4391,13 +4566,13 @@
       if (e.key === 'Escape') { stopFinding(); findTokens(''); }
       if (e.key !== 'Enter' || !finding || !listed.length) return;
       select(listed[0].id);
-      centerOn(listed[0]);
+      centerOn(listed[0]); tuckPanel();
       e.target.blur(); // so the arrow keys move the token
     });
     $('showNames').addEventListener('change', (e) => setShown('showNames', e.target.checked));
     $('clearTokensBtn').addEventListener('click', () => {
       if (!S.tokens.length) return;
-      if (!confirm(`Remove all ${S.tokens.length} tokens from the map? (Ctrl+Z can bring them back.)`)) return;
+      if (!confirm(inTouch(`Remove all ${S.tokens.length} tokens from the map? (Ctrl+Z can bring them back.)`))) return;
       pushHistory();
       S.tokens = [];
       selectedId = null;
@@ -4528,7 +4703,7 @@
       if (!li) return;
       if (e.target.closest('.del')) return deleteTemplate(li.dataset.id);
       selectTpl(li.dataset.id);
-      centerOnTpl(tplById(li.dataset.id));
+      centerOnTpl(tplById(li.dataset.id)); tuckPanel();
     });
     $('hitRule').addEventListener('change', (e) => {
       S.hitRule = cleanHitRule(e.target.value);
@@ -4604,7 +4779,7 @@
       if (e.target.closest('.del')) return deleteNote(li.dataset.id);
       const n = noteById(li.dataset.id);
       if (!S.showNotes) setShown('showNotes', true);
-      centerOnNote(n); flashNote(n.id);
+      centerOnNote(n); flashNote(n.id); tuckPanel();
       if (n.text.trim()) noteEls.get(n.id).querySelector('.note-view').focus({ preventScroll: true }); // Enter starts typing
       else focusNote(n.id);
     });
@@ -4616,16 +4791,7 @@
       toast('All notes removed (Ctrl+Z brings them back)');
     });
     // double-click an empty spot on the map: new note there
-    viewport.addEventListener('dblclick', (e) => {
-      // the map holds the pointer while you click, so the event lands on the map itself:
-      // look at what's really under the cursor
-      const hit = document.elementFromPoint(e.clientX, e.clientY) || e.target;
-      if (rp || placing || calibrating || !viewport.contains(hit) || hit.closest('.hud, .note, .bubble')) return;
-      const tok = hit.closest('.token');
-      if (tok) { openBubble(tok.dataset.id); return; } // double-click a token to make it talk
-      if (hit.closest('.tpl, .tpl-handle')) return;
-      addNote(toWorld(e.clientX, e.clientY));
-    });
+    viewport.addEventListener('dblclick', (e) => { if (pointedWith !== 'touch') doubleAt(e.clientX, e.clientY); }); // touch: see tapUp
     document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.note-colors, .note-color')) closeNoteMenus(); }, true);
     window.addEventListener('resize', renderNotes); // keep pinned notes on screen
     // typing in a note near the edge must never scroll the map container itself
@@ -4672,12 +4838,27 @@
     $('fitBtn').addEventListener('click', fitMap);
     $('collapseBtn').addEventListener('click', () => toggleSidebar(true));
     $('expandBtn').addEventListener('click', () => toggleSidebar(false));
+    for (const [id, go] of [['undoBtn', undo], ['redoBtn', redo]]) $(id).addEventListener('click', () => { if (!rp && !drag && !noteDrag) go(); });
+    $('placeCancel').addEventListener('click', stopPlacing);
+    $('calibCancel').addEventListener('click', stopCalibrate);
+    if (narrow.matches) document.body.classList.add('collapsed');
+    narrow.addEventListener('change', panelFits);
+    finger.addEventListener('change', renderMapInfo);
+    // a tablet pushes the whole page up for its keyboard, and can leave it there
+    window.addEventListener('focusout', () => setTimeout(() => { if (!isTyping(document.activeElement)) window.scrollTo(0, 0); }, 60));
   }
   function bindPointer() {
+    // fingers are looked at first: while two of them move the map, nothing else hears about it
+    viewport.addEventListener('pointerdown', fingerDown, true);
+    viewport.addEventListener('pointermove', fingerMove, true);
+    viewport.addEventListener('pointerup', fingerUp, true);
+    viewport.addEventListener('pointercancel', fingerUp, true);
     viewport.addEventListener('pointerdown', onPointerDown);
     viewport.addEventListener('pointermove', onPointerMove);
     viewport.addEventListener('pointerup', onPointerUp);
     viewport.addEventListener('pointercancel', onPointerUp);
+    viewport.addEventListener('pointerdown', tapDown);
+    viewport.addEventListener('pointerup', tapUp);
     viewport.addEventListener('contextmenu', (e) => { if (!e.target.closest('.hud, .note-text, .note-view, .bubble-text')) e.preventDefault(); });
     viewport.addEventListener('wheel', (e) => {
       if (e.target.closest('.hud')) return;
@@ -4822,6 +5003,7 @@
   // ------------------------------------------------------------------ boot
   async function boot() {
     bindUI();
+    phoneNotice();
     let st = null, mapRec = null;
     try {
       [st, mapRec] = await Promise.all([idb.get('state'), idb.get('map')]);

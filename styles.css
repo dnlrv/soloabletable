@@ -24,12 +24,14 @@ html, body {
   color: var(--text);
   font-size: 13px;
   overflow: hidden;
+  overscroll-behavior: none;
 }
 
 #app {
   display: grid;
   grid-template-columns: 300px minmax(0, 1fr);
   height: 100vh;
+  height: 100dvh; /* on a tablet: what's left beside the browser's own bars */
 }
 body.collapsed #app { grid-template-columns: 0 minmax(0, 1fr); }
 
@@ -232,6 +234,8 @@ kbd {
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
+  container: board / inline-size;
+  --bar: 38px; /* height of the toolbar at the bottom right */
 }
 #viewport.panning, #viewport.space { cursor: grabbing; }
 #viewport.space .token { cursor: grabbing; }
@@ -336,7 +340,7 @@ body.has-map #mapImg { display: block; }
 }
 .zoom .sep { width: 1px; height: 18px; background: var(--line); margin: 0 4px; }
 .grid-note { color: var(--muted); font-size: 12px; padding: 0 8px 0 6px; white-space: nowrap; }
-@media (max-width: 1100px) { /* no room beside the buttons: above them, unless the dice are there */
+@media (max-width: 1100px), (pointer: coarse) { /* no room beside the buttons: above them, unless the dice are there */
   .grid-note { position: absolute; right: 0; bottom: calc(100% + 6px); padding: 4px 9px; background: rgba(21,23,28,.92); border: 1px solid var(--line); border-radius: 8px; }
   #viewport:has(#diceTray:not([hidden])) .grid-note { display: none; }
 }
@@ -920,12 +924,12 @@ body.replaying .bubble-tools { display: none; }
 
 /* ---------- dice ---------- */
 .dice {
-  right: 14px; bottom: 62px; width: min(324px, calc(100% - 28px)); max-height: calc(100% - 76px);
+  right: 14px; bottom: calc(24px + var(--bar)); width: min(324px, calc(100% - 28px)); max-height: calc(100% - 38px - var(--bar));
   display: flex; flex-direction: column; gap: 10px; padding: 10px 12px 12px; overflow-y: auto; scrollbar-width: thin;
   background: rgba(21,23,28,.96); border: 1px solid var(--line); border-radius: 12px;
   box-shadow: 0 10px 30px rgba(0,0,0,.45); backdrop-filter: blur(6px); cursor: default;
 }
-body.recording .dice { max-height: calc(100% - 130px); } /* stays below the recording badge */
+body.recording .dice { max-height: calc(100% - 92px - var(--bar)); } /* stays below the recording badge */
 .dice > * { flex: none; }
 .dice-head { display: flex; align-items: center; gap: 6px; height: 28px; }
 .dice-head b { flex: 1; font-size: 14px; }
@@ -1064,3 +1068,144 @@ body.recording .dice { max-height: calc(100% - 130px); } /* stays below the reco
 }
 body.replaying #diceHudBtn { display: none; }
 @media (prefers-reduced-motion: reduce) { .dice-result .dr-total { animation: none !important; } .die svg { transition: none; } }
+
+/* ---------- words and buttons for a mouse, or for a finger ---------- */
+.ex-word { display: none; }
+@media not all and (any-pointer: coarse) { .touch-only { display: none !important; } } /* no touch screen at all */
+@media (pointer: coarse) { .if-mouse { display: none !important; } }
+@media not all and (pointer: coarse) { .if-finger { display: none !important; } }
+#undoBtn svg, #redoBtn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+body.replaying #hudBar > .touch-only { display: none; }
+.banner .btn { margin: 0 0 0 8px; }
+.help h3 { margin: 14px 0 0; font-size: 12px; font-weight: 650; }
+.help .touch-only .meta { margin-top: 10px; }
+
+.phone-note {
+  width: min(360px, calc(100vw - 32px)); padding: 22px; color: var(--text);
+  background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 20px 60px rgba(0,0,0,.6);
+}
+.phone-note::backdrop { background: rgba(8,9,11,.72); }
+.phone-note h2 { margin: 0 0 8px; font-size: 18px; }
+.phone-note p { margin: 0 0 18px; color: var(--muted); font-size: 14px; line-height: 1.5; }
+
+/* ---------- narrow screens: the panel slides over the map ---------- */
+@container board (max-width: 660px) { /* no room for a card beside the toolbar: above it */
+  .editor { bottom: calc(24px + var(--bar)); }
+}
+@container board (max-width: 900px) { /* the replay bar is as wide as the map: below the button that opens the panel */
+  body.replaying.collapsed .rp-bar { top: 60px; }
+  body.replaying.collapsed .toast { top: 160px; }
+}
+@media (max-width: 900px) {
+  #app { position: relative; }
+  #app, body.collapsed #app { grid-template-columns: minmax(0, 1fr); }
+  #sidebar {
+    position: absolute; inset: 0 auto 0 0; z-index: 20; width: min(330px, 88vw);
+    box-shadow: 0 0 40px rgba(0,0,0,.6); transition: transform .18s ease-out, visibility .18s;
+  }
+  body.collapsed #sidebar { transform: translateX(-100%); visibility: hidden; box-shadow: none; }
+  .banner { max-width: calc(100% - 250px); }
+}
+@media (max-width: 900px), (pointer: coarse) {
+  .icon-btn.expand { width: auto; padding: 0 13px 0 11px; gap: 7px; grid-auto-flow: column; }
+  .ex-word { display: inline; font-size: 13px; font-weight: 600; color: var(--text); }
+}
+
+/* ---------- touch screens: everything big enough for a fingertip ---------- */
+@media (pointer: coarse) and (min-width: 901px) { #app { grid-template-columns: 330px minmax(0, 1fr); } }
+@media (pointer: coarse) {
+  html { -webkit-tap-highlight-color: transparent; }
+  #viewport, .lbl { -webkit-touch-callout: none; }
+  #viewport { --bar: 52px; }
+  #sidebar { touch-action: pan-y; } /* pinching here would zoom the whole page, with no way back */
+  .scroll { overscroll-behavior: contain; }
+
+  .btn { min-height: 42px; padding: 8px 14px; }
+  .btn.small { min-height: 38px; padding: 7px 12px; font-size: 13px; }
+  .icon-btn { width: 42px; height: 42px; font-size: 20px; }
+  .link { padding: 8px 4px; margin: -8px -4px; }
+  input[type=text], input[type=search], input[type=number], input[type=color], select { height: 40px; font-size: 15px; }
+  input[type=range], #rpScrub { height: 40px; }
+  input[type=checkbox] { width: 20px; height: 20px; }
+  .toggle, .check { min-height: 36px; font-size: 13px; }
+  .panel h2 { min-height: 24px; }
+  .panel h2 .toggle { margin-top: -8px; margin-bottom: -8px; }
+  .meta, .muted, .help dl { font-size: 13px; }
+  details.sub summary, details.help summary { padding: 9px 0; font-size: 14px; }
+  .blank-row input[type=number] { width: 60px; }
+  .blank-row input[type=color] { width: 40px; }
+  .blank-row .muted { display: none; }
+  .calib input { width: 56px; height: 40px; }
+  .brand { padding-top: 8px; padding-bottom: 8px; }
+
+  .swatches { gap: 8px; }
+  .swatch, .lbl-edit .swatch, .roll-form .swatch { width: 34px; height: 34px; }
+  .swatch-custom { width: 42px !important; height: 34px !important; }
+  .note-swatches, .note-colors { grid-template-columns: repeat(7, 30px); gap: 7px; }
+  .note-swatch, .note-colors button { width: 30px; height: 30px; border-radius: 6px; }
+  .note-new { flex-wrap: wrap; }
+  #noteAddBtn { flex: 1; }
+  .note-custom input[type=color] { height: 34px; }
+
+  .token-list li:not(.blank) { min-height: 42px; }
+  .token-list .del { width: 38px; height: 38px; font-size: 18px; opacity: 1; }
+  .token-list .dot { width: 24px; height: 24px; }
+  .move-list li { padding: 10px; font-size: 13px; }
+  .seg button { padding: 9px 2px 7px; font-size: 12px; }
+  .chip { min-height: 34px; padding-right: 12px; font-size: 13px; }
+  .lbl-lib { gap: 8px; }
+  .lbl { min-height: 36px; padding: 6px 14px; font-size: 13px; touch-action: pan-y; } /* up and down scrolls the panel, sideways picks it up */
+  .lbl-new input[type=color] { width: 42px; }
+  .lbl-edit-head input { height: 40px; }
+  .ed-lbl-pills .cond, .rchip { font-size: 13px; padding: 2px 2px 2px 12px; }
+  .cond .x, .rchip .x { width: 32px; height: 32px; font-size: 18px; }
+  select.lbl-add { height: 36px; padding: 0 8px 0 12px; font-size: 13px; }
+  #edAddRoll, #edAddLabel { width: 118px; }
+  #edRolls.many { max-height: 120px; }
+
+  .zoom { padding: 5px; right: 12px; bottom: 12px; }
+  .zoom .btn.small { min-height: 42px; }
+  .zoom-label { height: 42px; min-width: 54px; font-size: 13px; }
+  .icon-btn.expand { height: 44px; }
+  .ex-word { font-size: 15px; }
+  .editor { max-height: calc(100% - 28px); overflow-y: auto; scrollbar-width: thin; }
+  .ed-row select { height: 38px; }
+  .tpl-ed-dims input, .tpl-ed-dims select { height: 40px; font-size: 14px; }
+  .rec-pill .btn { min-height: 36px; }
+  .banner { line-height: 1.6; }
+  .rp-play { width: 44px; height: 44px; }
+  #rpSpeed { height: 40px; font-size: 13px; }
+
+  .note-bar { height: 36px; padding: 0 4px; gap: 3px; }
+  .note-btn { width: 32px; height: 32px; font-size: 20px; opacity: 1; }
+  .note-btn svg { width: 17px; height: 17px; }
+  .note-color span { width: 17px; height: 17px; }
+  .note-colors { top: 40px; }
+  .note-resize { width: 34px; height: 34px; background: linear-gradient(135deg, transparent 66%, rgb(var(--note-ink) / .22) 66%); }
+  .bubble-tools { top: -22px; right: -22px; gap: 6px; }
+  .bubble-btn { width: 34px; height: 34px; font-size: 19px; }
+
+  .dice-head { height: 40px; }
+  .dice > .saved-rolls { max-height: clamp(128px, calc(100vh - 640px), 396px); }
+  .stepper input[type], .sr-go { height: 40px; }
+  .sr-fold { height: 38px; }
+  .sr-all { height: 34px; padding: 0 12px; }
+  .saved-rolls .sr-edit { width: 38px; height: 38px; opacity: .8; }
+  .roll-menu { width: 256px; }
+  .die-pick button { padding: 9px 0 7px; }
+  .group-list label { min-height: 40px; }
+  .group-pick select, .group-pick input { height: 40px; }
+
+  @container board (max-width: 825px) {
+    .editor { bottom: calc(24px + var(--bar)); max-height: calc(100% - 38px - var(--bar)); }
+  }
+  @container board (max-width: 1040px) {
+    body.replaying.collapsed .rp-bar { top: 68px; }
+    body.replaying.collapsed .toast { top: 180px; }
+  }
+  @container board (max-width: 480px) { /* a phone */
+    .zoom { flex-wrap: wrap; justify-content: flex-end; max-width: calc(100% - 24px); }
+    .zoom .sep { display: none; }
+    .editor, .dice { --bar: 94px; }
+  }
+}

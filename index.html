@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, interactive-widget=resizes-content">
   <title>soloabletable</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2317191f'/%3E%3Cpath d='M8 0v32M16 0v32M24 0v32M0 8h32M0 16h32M0 24h32' stroke='%23e2ad55' stroke-opacity='.35'/%3E%3Ccircle cx='16' cy='16' r='6.5' fill='%23e2ad55'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
@@ -66,7 +66,7 @@
           <label class="field">Opacity<input id="gridOpacity" type="range" min="0.05" max="1" step="0.05"></label>
           <label class="field">Thickness<input id="gridWidth" type="range" min="0.5" max="4" step="0.5"></label>
         </div>
-        <label class="check"><input id="gridSnap" type="checkbox"> <span>Snap tokens to <span class="cell-many">squares</span></span> <span class="muted">(hold Alt or Shift to place freely)</span></label>
+        <label class="check"><input id="gridSnap" type="checkbox"> <span>Snap tokens to <span class="cell-many">squares</span></span> <span class="muted if-mouse">(hold Alt or Shift to place freely)</span></label>
         <div class="fields two">
           <label class="field"><span>Feet per <span class="cell-one">square</span></span><input id="gridFeet" type="number" min="0" step="1"></label>
           <label class="field" id="gridDiagField">Diagonals
@@ -115,7 +115,7 @@
         <label class="field">Label<input id="tplName" type="text" maxlength="40" placeholder="Optional, e.g. Fireball" autocomplete="off"></label>
         <div class="field">Color<div id="tplSwatches" class="swatches"></div></div>
         <button id="tplPlaceBtn" class="btn primary wide" title="Shortcut: T">Place on map</button>
-        <p class="meta">Click the map to drop it. Cones and lines: press where they start, then drag to aim.</p>
+        <p class="meta"><span class="if-mouse">Click</span><span class="if-finger">Tap</span> the map to drop it. Cones and lines: press where they start, then drag to aim.</p>
         <ul id="tplList" class="token-list tpl-list" hidden></ul>
         <label class="field">A token is hit when the area covers
           <select id="hitRule">
@@ -132,7 +132,7 @@
         <h2>Labels <span id="lblCount" class="count"></span>
           <label class="toggle" title="Always show labels under tokens (otherwise they show on hover) · L"><input id="showLabels" type="checkbox" checked> Show</label>
         </h2>
-        <p class="meta">Drag a label onto a token, or onto an area template to tag everyone inside it. Click a label to rename, recolor or delete it.</p>
+        <p class="meta">Drag a label <span class="if-finger">sideways out of this panel</span> onto a token, or onto an area template to tag everyone inside it. <span class="if-mouse">Click</span><span class="if-finger">Tap</span> a label to rename, recolor or delete it.</p>
         <div id="lblLib" class="lbl-lib"></div>
         <div id="lblEdit" class="lbl-edit" hidden>
           <div class="lbl-edit-head">
@@ -176,7 +176,7 @@
           <div id="noteSwatches" class="note-swatches" aria-label="Color for new notes"></div>
           <button id="noteAddBtn" class="btn small primary">+ Add note</button>
         </div>
-        <p class="meta">Or double-click an empty spot on the map. Drag a note by its top strip, pull its corner to any size, and pin it to keep it on screen while you pan and zoom.</p>
+        <p class="meta">Or <span class="if-mouse">double-click</span><span class="if-finger">double-tap</span> an empty spot on the map. Drag a note by its top strip, pull its corner to any size, and pin it to keep it on screen while you pan and zoom.</p>
         <p class="meta">Notes understand Markdown: see <b>Controls &amp; shortcuts</b> below.</p>
         <ul id="noteList" class="token-list note-list" hidden></ul>
         <button id="clearNotesBtn" class="btn small ghost danger" hidden>Remove all notes</button>
@@ -193,7 +193,7 @@
           <div class="rec-status"><span class="rec-dot live"></span>Recording · <b id="recCount">0 moves</b></div>
           <ol id="recList" class="move-list"></ol>
           <button id="recStopBtn" class="btn wide rec-stop"><span class="rec-square"></span>Stop &amp; save file</button>
-          <p class="meta">Ctrl+Z takes a move back out of the recording.</p>
+          <p class="meta"><span class="if-mouse">Ctrl+Z</span><span class="if-finger">Undo</span> takes a move back out of the recording.</p>
         </div>
         <div id="recLast" class="rec-box" hidden>
           <p class="meta"><b>Last recording</b> · <span id="recLastInfo"></span></p>
@@ -220,6 +220,21 @@
 
       <details class="panel help">
         <summary>Controls &amp; shortcuts</summary>
+        <div class="touch-only">
+          <h3>Touch screen</h3>
+          <dl>
+            <dt>Move the map</dt><dd>Drag an empty spot with one finger, or anywhere with two</dd>
+            <dt>Zoom</dt><dd>Pinch with two fingers</dd>
+            <dt>Token</dt><dd>Tap it to select it, drag it to move it</dd>
+            <dt>Speech</dt><dd>Double-tap a token</dd>
+            <dt>Note</dt><dd>Double-tap an empty spot</dd>
+            <dt>Area template</dt><dd>Tap one to select it, then drag it. The white handle aims it</dd>
+            <dt>Labels</dt><dd>Drag one sideways out of this panel, onto a token or an area</dd>
+            <dt>Undo / redo</dt><dd>The arrows in the bar at the bottom right</dd>
+          </dl>
+          <p class="meta">Made for computers and tablets. Not recommended on a phone.</p>
+          <h3>Mouse and keyboard</h3>
+        </div>
         <dl>
           <dt>Pan</dt><dd>Drag empty space · or hold <kbd>Space</kbd> / middle-drag</dd>
           <dt>Zoom</dt><dd>Mouse wheel · <kbd>+</kbd> <kbd>−</kbd> · <kbd>F</kbd> fit map. From far away tokens show as dots and the grid skips lines: point at a dot to see who it is</dd>
@@ -269,21 +284,23 @@
     <div id="empty" class="empty">
       <div class="empty-card hud">
         <div class="empty-icon" aria-hidden="true"></div>
-        <h2>Drop a battle map here</h2>
-        <p>PNG, JPG, WebP or PDF. You can also paste an image with <kbd>Ctrl</kbd>+<kbd>V</kbd>.</p>
+        <h2><span class="if-mouse">Drop a battle map here</span><span class="if-finger">Add a battle map</span></h2>
+        <p>PNG, JPG, WebP or PDF.<span class="if-mouse"> You can also paste an image with <kbd>Ctrl</kbd>+<kbd>V</kbd>.</span><span class="if-finger"> For a blank one, use <b>Blank battlefield</b> in the tools panel.</span></p>
         <button id="emptyLoadBtn" class="btn primary">Choose a file</button>
       </div>
     </div>
 
     <div id="calibHint" class="hud banner" hidden>
-      Drag a box over exactly <b id="calibHintN">1 × 1</b> <span id="calibHintWhat">map square(s)</span>. Then fine-tune with the numbers. <kbd>Esc</kbd> cancels.
+      Drag a box over exactly <b id="calibHintN">1 × 1</b> <span id="calibHintWhat">map square(s)</span>. Then fine-tune with the numbers.<span class="if-mouse"> <kbd>Esc</kbd> cancels.</span>
+      <button id="calibCancel" class="btn small touch-only">Cancel</button>
     </div>
 
     <div id="placeHint" class="hud banner" hidden>
-      Click the map to place <b id="placeHintWhat"></b>.<span id="placeHintAim"> Hold the button and drag to aim.</span> <kbd>Esc</kbd> cancels.
+      <span class="if-mouse">Click</span><span class="if-finger">Tap</span> the map to place <b id="placeHintWhat"></b>.<span id="placeHintAim"> <span class="if-mouse">Hold the button</span><span class="if-finger">Keep your finger down</span> and drag to aim.</span><span class="if-mouse"> <kbd>Esc</kbd> cancels.</span>
+      <button id="placeCancel" class="btn small touch-only">Cancel</button>
     </div>
 
-    <button id="expandBtn" class="hud icon-btn expand" title="Show panel (Tab)" aria-label="Show panel">&raquo;</button>
+    <button id="expandBtn" class="hud icon-btn expand" title="Show panel (Tab)" aria-label="Show the tools panel">&raquo;<span class="ex-word">Tools</span></button>
 
     <div id="rollMenu" class="hud roll-menu" hidden>
       <div id="rollMenuResults" class="rm-results" aria-live="polite"></div>
@@ -434,8 +451,11 @@
       </div>
     </div>
 
-    <div class="hud zoom">
+    <div id="hudBar" class="hud zoom">
       <span id="gridNote" class="grid-note" hidden></span>
+      <button id="undoBtn" class="icon-btn touch-only" title="Undo (Ctrl+Z)" aria-label="Undo"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.5 4 3.5 8l4 4M4 8h7.5a4.5 4.5 0 0 1 0 9H8"/></svg></button>
+      <button id="redoBtn" class="icon-btn touch-only" title="Redo (Ctrl+Y)" aria-label="Redo"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12.5 4 4 4-4 4M16 8H8.5a4.5 4.5 0 0 0 0 9H12"/></svg></button>
+      <span class="sep touch-only"></span>
       <button id="zoomOut" class="icon-btn" title="Zoom out (−)" aria-label="Zoom out">&minus;</button>
       <button id="zoomReset" class="zoom-label" title="Zoom to 100%">100%</button>
       <button id="zoomIn" class="icon-btn" title="Zoom in (+)" aria-label="Zoom in">+</button>
@@ -449,6 +469,11 @@
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
   </main>
 </div>
+<dialog id="phoneNote" class="phone-note" aria-labelledby="phoneNoteTitle">
+  <h2 id="phoneNoteTitle">Better on a bigger screen</h2>
+  <p>soloabletable is made for computers and tablets. It isn’t recommended on a phone: there isn’t enough room for the map and its tools.</p>
+  <form method="dialog"><button class="btn primary wide">Use it anyway</button></form>
+</dialog>
 <div id="dropOverlay" class="drop-overlay"><div>Drop to load</div></div>
 <script src="app.js"></script>
 </body>
