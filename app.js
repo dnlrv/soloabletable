@@ -500,12 +500,26 @@
   }
 
   // ------------------------------------------------------------------ view
+  // Seen from far away, a token never gets smaller than a dot you can see and click. Once squares are tiny,
+  // the small print (labels, names, letters) goes and the grid draws only every so many lines.
+  const DOT_MIN = 10, FAR = 6; // pixels on screen
+  let gridEvery = 1; // squares per grid line; 0 when there are none to draw (hexes can't be thinned out)
+  function syncDetail() { // true: the grid needs drawing again
+    const cell = S.grid.size * S.view.z, dots = cell < DOT_MIN * 1.5;
+    world.classList.toggle('dots', dots);
+    world.classList.toggle('far', cell < FAR);
+    if (dots) world.style.setProperty('--dot', String(DOT_MIN / cell));
+    const was = gridEvery;
+    gridEvery = cell >= FAR ? 1 : isHex() ? 0 : [5, 10, 20, 50].find((n) => n * cell >= FAR * 2) || 100;
+    return gridEvery !== was;
+  }
   function applyView() {
     const { x, y, z } = S.view;
     world.style.transform = `translate(${x}px, ${y}px) scale(${z})`;
     world.style.setProperty('--iz', String(1 / z));
     world.style.setProperty('--siz', String(1 / Math.sqrt(z))); // label pills grow/shrink gently with zoom
     world.style.setProperty('--nsc', String(noteScale() / z));  // map notes: same idea, see noteScale()
+    if (syncDetail() || hexesMissing()) renderGrid();
     gridPath.setAttribute('stroke-width', String(S.grid.width / z));
     moveLine.setAttribute('stroke-width', String(2 / z));
     moveLine.setAttribute('stroke-dasharray', `${7 / z} ${6 / z}`);
@@ -546,9 +560,13 @@
   // ------------------------------------------------------------------ grid
   function renderGrid() {
     const g = S.grid, m = S.map;
+    syncDetail();
     gridSvg.style.display = g.show && m ? '' : 'none';
+    const note = !m || !g.show || gridEvery === 1 ? '' : gridEvery ? `1 line = ${gridEvery} squares` : 'Zoom in to see the hexes';
+    $('gridNote').textContent = note;
+    $('gridNote').hidden = !note;
     if (!m) return;
-    const w = m.width, h = m.height, s = g.size;
+    const w = m.width, h = m.height, s = g.size, gap = s * gridEvery;
     gridSvg.setAttribute('width', w);
     gridSvg.setAttribute('height', h);
     gridSvg.setAttribute('viewBox', `0 0 ${w} ${h}`);
@@ -557,10 +575,11 @@
     if (hex) gridPath.setAttribute('stroke-dasharray', `${s * HEX_R} ${2 * s * HEX_R}`);
     else gridPath.removeAttribute('stroke-dasharray');
     let d = '';
-    if (hex) d = hexGridPath(w, h);
-    else if (s >= 2) {
-      for (let x = mod(g.offX, s); x <= w + 0.01; x += s) d += `M${x.toFixed(2)} 0V${h}`;
-      for (let y = mod(g.offY, s); y <= h + 0.01; y += s) d += `M0 ${y.toFixed(2)}H${w}`;
+    hexArea = hex && gridEvery ? hexAreaFor(0.15) : null;
+    if (hexArea) d = hexGridPath(hexArea);
+    else if (!hex && s >= 2) {
+      for (let x = mod(g.offX, gap); x <= w + 0.01; x += gap) d += `M${x.toFixed(2)} 0V${h}`;
+      for (let y = mod(g.offY, gap); y <= h + 0.01; y += gap) d += `M0 ${y.toFixed(2)}H${w}`;
     }
     gridPath.setAttribute('d', d);
     gridPath.setAttribute('stroke', g.color);
@@ -569,22 +588,35 @@
   }
   // A honeycomb is three sets of parallel dashed lines: along each line it's one side of a hex, then a gap
   // of two. Drawing it that way keeps the path tiny, where one outline per hex would be huge on a big map.
-  function hexGridPath(w, h) {
+  // On a big map only the part on screen gets its hexes, and a bit around it, drawn again as you move on.
+  let hexArea = null; // { x0, y0, x1, y1 } on the map
+  function hexAreaFor(spare) { // spare: how much extra on each side, in screens
+    const { width, height } = S.map, s = S.grid.size, { x, y, z } = S.view;
+    if ((width * height) / (s * s) <= 20000) return { x0: 0, y0: 0, x1: width, y1: height };
+    const w = viewport.clientWidth / z, h = viewport.clientHeight / z;
+    const onMapX = (v) => clamp(v, 0, width), onMapY = (v) => clamp(v, 0, height);
+    return { x0: onMapX(-x / z - w * spare), y0: onMapY(-y / z - h * spare), x1: onMapX(-x / z + w * (1 + spare)), y1: onMapY(-y / z + h * (1 + spare)) };
+  }
+  function hexesMissing() { // has the view moved past the part that's drawn?
+    if (!hexArea || !S.map) return false;
+    const need = hexAreaFor(0);
+    return need.x0 < hexArea.x0 || need.y0 < hexArea.y0 || need.x1 > hexArea.x1 || need.y1 > hexArea.y1;
+  }
+  function hexGridPath({ x0, y0, x1, y1 }) {
     const s = S.grid.size, side = s * HEX_R;
-    if ((w * h) / (s * s) > 250000) return ''; // far too fine to be a real grid (e.g. halfway through typing a size)
     const c0 = hexCenter(0, 0), o = cellsToPx(c0.x, c0.y);
     let d = '';
     for (const deg of S.grid.type === 'hexflat' ? [0, 60, 120] : [30, 90, 150]) {
       const a = (deg * Math.PI) / 180, ux = Math.cos(a), uy = Math.sin(a);
-      const across = [[0, 0], [w, 0], [0, h], [w, h]].map(([x, y]) => (y - o.y) * ux - (x - o.x) * uy);
+      const across = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].map(([x, y]) => (y - o.y) * ux - (x - o.x) * uy);
       const last = Math.floor(Math.max(...across) / (s / 2));
       for (let k = Math.ceil(Math.min(...across) / (s / 2)); k <= last; k++) {
         const px = o.x - (uy * k * s) / 2, py = o.y + (ux * k * s) / 2;
-        let t0 = -Infinity, t1 = Infinity; // the part of this line that crosses the map
-        for (const [p, u, max] of [[px, ux, w], [py, uy, h]]) {
+        let t0 = -Infinity, t1 = Infinity; // the part of this line that crosses the area
+        for (const [p, u, min, max] of [[px, ux, x0, x1], [py, uy, y0, y1]]) {
           if (Math.abs(u) < 1e-9) continue;
-          t0 = Math.max(t0, Math.min(-p / u, (max - p) / u));
-          t1 = Math.min(t1, Math.max(-p / u, (max - p) / u));
+          t0 = Math.max(t0, Math.min((min - p) / u, (max - p) / u));
+          t1 = Math.min(t1, Math.max((min - p) / u, (max - p) / u));
         }
         if (t1 <= t0) continue;
         const first = mod(k, 2) ? -side / 2 : side; // where the sides sit along this line
@@ -652,6 +684,7 @@
   function buildTokenEl(t) {
     const el = mkEl('div', 'token' + (t.id === selectedId ? ' selected' : ''));
     el.dataset.id = t.id;
+    if (t.size !== 1) el.style.setProperty('--q', String(1 / Math.sqrt(t.size))); // big ones make bigger dots, but not by as much
     const px = t.size * S.grid.size;
     const img = t.img && S.images[t.img];
     const { label, num: n } = labelFor(t.name);
@@ -748,61 +781,120 @@
     renderTokenList(); renderEditor(); renderLabelLib(); renderTplList(); renderTplEditor();
   }
 
+  // ---- the list of tokens
+  // A long list only has rows for the part that's showing, with blank space standing in for the others,
+  // so a crowd costs no more to list than a handful.
+  const LIST_TALL = 280, LIST_ALL = 60; // the list's max-height; up to this many tokens every row is there
+  const FIND_FROM = 12; // the search box appears once there are this many tokens
+  const byName = new Intl.Collator(undefined, { numeric: true }).compare;
+  const rowTall = new Map(); // the labels on a token -> how tall that makes its row
+  let listed = [], listTop = 0, listFrom = 0, listTo = 0, finding = '';
+
+  const rowKey = (t) => (t.labels || []).join();
+  const rowHeight = (t) => rowTall.get(rowKey(t)) || (tokenLbls(t).length ? 44 : 31);
+  function isFound(t) { // every word typed is in its name or on one of its labels
+    const has = [t.name, ...tokenLbls(t).map((l) => l.name)].join(' ').toLowerCase();
+    return finding.toLowerCase().split(/\s+/).every((w) => has.includes(w));
+  }
+  function findTokens(text) {
+    finding = text.trim();
+    listTop = $('tokenList').scrollTop = 0;
+    renderTokenList();
+  }
+  function stopFinding() { finding = $('tokenFind').value = ''; } // someone new is joining: don't leave them out of the list
   function renderTokenList() {
-    const list = $('tokenList');
-    list.replaceChildren();
-    $('tokenCount').textContent = S.tokens.length ? `(${S.tokens.length})` : '';
+    const n = S.tokens.length;
+    listed = (finding ? S.tokens.filter(isFound) : [...S.tokens]).sort((a, b) => byName(a.name, b.name));
+    $('tokenCount').textContent = finding ? `(${listed.length} of ${n})` : n ? `(${n})` : '';
+    $('tokenFind').hidden = n < FIND_FROM && !$('tokenFind').value;
     $('clearBubblesBtn').hidden = !S.tokens.some((t) => t.bubble);
-    if (!S.tokens.length) {
-      const li = mkEl('li', 'none', 'No tokens yet. Add some above.');
-      list.appendChild(li);
-      return;
+    if (listed.length) drawRows(true);
+    else $('tokenList').replaceChildren(mkEl('li', 'none', n ? `No token matches “${finding}”.` : 'No tokens yet. Add some above.'));
+  }
+  function drawRows(fresh) { // fresh: something in the rows changed. Otherwise the list was only scrolled.
+    const list = $('tokenList');
+    if (listed.length <= LIST_ALL) { if (fresh) list.replaceChildren(...listed.map(tokenRow)); return; }
+    const tall = listed.map(rowHeight), sum = (from, to) => tall.slice(from, to).reduce((a, h) => a + h, 0);
+    const top = Math.min(listTop, Math.max(0, sum(0) - LIST_TALL));
+    const rowsWithin = (spare) => { // of the part that's showing
+      let y = 0, from = -1, to = 0;
+      tall.forEach((h, i) => {
+        if (from < 0 && y + h > top - spare) from = i;
+        if (y < top + LIST_TALL + spare) to = i + 1;
+        y += h;
+      });
+      return [from, to];
+    };
+    const [needFrom, needTo] = rowsWithin(60);
+    if (!fresh && needFrom >= listFrom && needTo <= listTo) return;
+    [listFrom, listTo] = rowsWithin(320);
+    const show = listed.slice(listFrom, listTo), ids = new Set(show.map((t) => t.id));
+    if (fresh) list.replaceChildren(mkEl('li', 'blank'), mkEl('li', 'blank'));
+    for (const li of [...list.children]) if (li.dataset.id && !ids.has(li.dataset.id)) li.remove();
+    let at = list.firstChild.nextSibling; // rows that are staying are left alone
+    for (const t of show) {
+      if (at.dataset.id === t.id) at = at.nextSibling;
+      else list.insertBefore(tokenRow(t), at);
     }
-    const sorted = [...S.tokens].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-    for (const t of sorted) {
-      const li = document.createElement('li');
-      li.dataset.id = t.id;
-      if (t.id === selectedId) li.className = 'on';
-      const dot = mkEl('span', 'dot');
-      paintSwatchLike(dot, t.color, t.img);
-      const who = mkEl('span', 'who');
-      const nm = mkEl('span', 'nm', t.name);
-      who.appendChild(nm);
-      const lbls = tokenLbls(t);
-      if (lbls.length) {
-        const row = mkEl('span', 'mini-conds');
-        for (const lb of lbls) row.appendChild(lblPill(lb));
-        who.appendChild(row);
+    list.firstChild.style.height = sum(0, listFrom) + 'px';
+    list.lastChild.style.height = sum(listTo) + 'px';
+    scheduleMeasure();
+  }
+  let measuring = false;
+  function scheduleMeasure() { // remember the real heights, so the scroll bar is right
+    if (measuring) return;
+    measuring = true;
+    requestAnimationFrame(() => {
+      measuring = false;
+      for (const li of $('tokenList').children) {
+        const t = li.dataset.id && byId(li.dataset.id);
+        if (t && li.offsetHeight) rowTall.set(rowKey(t), li.offsetHeight + 1);
       }
-      const del = mkEl('button', 'icon-btn del');
-      del.title = 'Remove from map';
-      del.setAttribute('aria-label', `Remove ${t.name}`);
-      del.textContent = '×';
-      li.append(dot, who);
-      if (t.bubble) {
-        const say = mkEl('span', 'say-ic');
-        say.title = `${t.name} ${t.bubble.kind === 'thought' ? 'thinks' : 'says'}: ${t.bubble.text}`;
-        say.innerHTML = t.bubble.kind === 'thought' ? THINK_SVG : SAY_SVG;
-        li.appendChild(say);
-      }
-      const inAreas = hits.get(t.id);
-      if (inAreas) {
-        const hd = mkEl('span', 'hitdots');
-        hd.title = 'In: ' + inAreas.map(tplTitle).join(', ');
-        for (const c of new Set(inAreas.map((tp) => tp.color))) {
-          const i = document.createElement('i');
-          i.style.background = c;
-          hd.appendChild(i);
-        }
-        li.appendChild(hd);
-      }
-      if (t.size !== 1) {
-        const sz = mkEl('span', 'sz', t.size === 0.5 ? '½' : `${t.size}×${t.size}`);
-        li.appendChild(sz);
-      }
-      li.appendChild(del);
-      list.appendChild(li);
+    });
+  }
+  function tokenRow(t) {
+    const li = document.createElement('li');
+    li.dataset.id = t.id;
+    if (t.id === selectedId) li.className = 'on';
+    const dot = mkEl('span', 'dot');
+    paintSwatchLike(dot, t.color, t.img);
+    const who = mkEl('span', 'who');
+    const nm = mkEl('span', 'nm', t.name);
+    who.appendChild(nm);
+    const lbls = tokenLbls(t);
+    if (lbls.length) {
+      const row = mkEl('span', 'mini-conds');
+      for (const lb of lbls) row.appendChild(lblPill(lb));
+      who.appendChild(row);
     }
+    const del = mkEl('button', 'icon-btn del');
+    del.title = 'Remove from map';
+    del.setAttribute('aria-label', `Remove ${t.name}`);
+    del.textContent = '×';
+    li.append(dot, who);
+    if (t.bubble) {
+      const say = mkEl('span', 'say-ic');
+      say.title = `${t.name} ${t.bubble.kind === 'thought' ? 'thinks' : 'says'}: ${t.bubble.text}`;
+      say.innerHTML = t.bubble.kind === 'thought' ? THINK_SVG : SAY_SVG;
+      li.appendChild(say);
+    }
+    const inAreas = hits.get(t.id);
+    if (inAreas) {
+      const hd = mkEl('span', 'hitdots');
+      hd.title = 'In: ' + inAreas.map(tplTitle).join(', ');
+      for (const c of new Set(inAreas.map((tp) => tp.color))) {
+        const i = document.createElement('i');
+        i.style.background = c;
+        hd.appendChild(i);
+      }
+      li.appendChild(hd);
+    }
+    if (t.size !== 1) {
+      const sz = mkEl('span', 'sz', t.size === 0.5 ? '½' : `${t.size}×${t.size}`);
+      li.appendChild(sz);
+    }
+    li.appendChild(del);
+    return li;
   }
 
   // ------------------------------------------------------------------ selection + editor
@@ -1031,7 +1123,7 @@
       last = t;
     }
     selectedId = last.id;
-    endEdit();
+    endEdit(); stopFinding();
     renderTokens(); changed();
     if (!S.map) toast('Tip: load a map first, or create a blank battlefield.');
   }
@@ -1047,7 +1139,7 @@
     delete copy.bubble; // the copy hasn't said anything yet
     S.tokens.push(copy);
     selectedId = copy.id;
-    endEdit();
+    endEdit(); stopFinding();
     renderTokens(); changed();
   }
   function deleteToken(id) {
@@ -1255,9 +1347,13 @@
       toast(err.message || 'Could not render that page.', 5000, true);
     }
 });
+  const BLANK_MAX = 500; // squares each way
   const createBlank = queued(async () => {
-    const cols = clamp(parseInt($('blankW').value, 10) || 30, 1, 200);
-    const rows = clamp(parseInt($('blankH').value, 10) || 20, 1, 200);
+    const asked = [parseInt($('blankW').value, 10) || 30, parseInt($('blankH').value, 10) || 20];
+    const [cols, rows] = asked.map((n) => clamp(n, 1, BLANK_MAX));
+    const tooBig = Math.max(...asked) > BLANK_MAX, slow = cols * rows > 10000; // big ones take a few seconds
+    $('blankW').value = cols; $('blankH').value = rows;
+    if (slow) toast('Making the map…', 0);
     const color = $('blankColor').value;
     const cell = Math.min(70, Math.floor(12000 / Math.max(cols, rows)));
     const c = document.createElement('canvas');
@@ -1284,6 +1380,8 @@
     syncGridInputs();
     await setMap({ name: `Blank ${cols} × ${rows}`, blob });
     renderTokenLayer();
+    if (tooBig) toast(`Blank maps go up to ${BLANK_MAX} × ${BLANK_MAX}, so this one is ${cols} × ${rows}.`, 5000);
+    else if (slow) toast('Map ready');
     await saveMap(); changed();
   });
 
@@ -1481,7 +1579,7 @@
       adoptIds(S.tokens, mergeLabels(cleanLabels(data.labels)), rolls.ids);
       renderSavedRolls();
       selectedId = null; selectedTplId = null; selectedLblId = null;
-      stopPlacing();
+      stopPlacing(); stopFinding();
       undoStack.length = 0; redoStack.length = 0;
       syncGridInputs(); updateUnits(); renderGrid(); renderMapInfo(); renderBoard(); fitMap();
       renderNotes(); renderNoteList();
@@ -1518,7 +1616,7 @@
       S.tokens.push(t);
     }
     adoptIds(added, labelIds, rolls.ids);
-    endEdit();
+    endEdit(); stopFinding();
     renderSavedRolls(); renderTokens(); changed();
     toast(`Added ${nameList(added.map((t) => t.name))}${already.length ? `. Already on the map: ${nameList(already.map((t) => t.name))}` : ''}${rolls.full ? `. ${rolls.full}` : ''}`, rolls.full ? 6000 : 4000);
   });
@@ -4287,6 +4385,15 @@
       select(t.id);
       centerOn(t);
     });
+    $('tokenList').addEventListener('scroll', (e) => { listTop = e.target.scrollTop; drawRows(false); });
+    $('tokenFind').addEventListener('input', (e) => findTokens(e.target.value));
+    $('tokenFind').addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { stopFinding(); findTokens(''); }
+      if (e.key !== 'Enter' || !finding || !listed.length) return;
+      select(listed[0].id);
+      centerOn(listed[0]);
+      e.target.blur(); // so the arrow keys move the token
+    });
     $('showNames').addEventListener('change', (e) => setShown('showNames', e.target.checked));
     $('clearTokensBtn').addEventListener('click', () => {
       if (!S.tokens.length) return;
@@ -4379,7 +4486,7 @@
       const li = e.target.closest('li'), r = li && savedRollById(li.dataset.id);
       if (r) roll(r);
     });
-    new ResizeObserver(placeRollMenu).observe(viewport);
+    new ResizeObserver(() => { placeRollMenu(); if (hexesMissing()) renderGrid(); }).observe(viewport);
     $('edDup').addEventListener('click', duplicateSelected);
     $('edSay').addEventListener('click', () => openBubble(selectedId, 'speech'));
     $('edThink').addEventListener('click', () => openBubble(selectedId, 'thought'));

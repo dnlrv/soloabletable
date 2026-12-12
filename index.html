@@ -38,9 +38,9 @@
         <details class="sub">
           <summary>Blank battlefield</summary>
           <div class="blank-row">
-            <input id="blankW" type="number" min="1" max="200" value="30" aria-label="Columns">
+            <input id="blankW" type="number" min="1" max="500" value="30" aria-label="Columns" title="Columns, up to 500">
             <span>×</span>
-            <input id="blankH" type="number" min="1" max="200" value="20" aria-label="Rows">
+            <input id="blankH" type="number" min="1" max="500" value="20" aria-label="Rows" title="Rows, up to 500">
             <span class="muted cell-many">squares</span>
             <input id="blankColor" type="color" value="#cfc4a8" title="Ground color">
             <button id="blankBtn" class="btn small">Create</button>
@@ -159,6 +159,7 @@
         <h2>On the map <span id="tokenCount" class="count"></span>
           <label class="toggle" title="Always show name tags (otherwise they show on hover)"><input id="showNames" type="checkbox"> Names</label>
         </h2>
+        <input id="tokenFind" type="search" placeholder="Find by name or label…" aria-label="Find a token by name or label" title="Enter goes to the first one" autocomplete="off" hidden>
         <ul id="tokenList" class="token-list"></ul>
         <div class="row">
           <button id="clearBubblesBtn" class="btn small ghost" hidden>Clear speech bubbles</button>
@@ -221,7 +222,7 @@
         <summary>Controls &amp; shortcuts</summary>
         <dl>
           <dt>Pan</dt><dd>Drag empty space · or hold <kbd>Space</kbd> / middle-drag</dd>
-          <dt>Zoom</dt><dd>Mouse wheel · <kbd>+</kbd> <kbd>−</kbd> · <kbd>F</kbd> fit map</dd>
+          <dt>Zoom</dt><dd>Mouse wheel · <kbd>+</kbd> <kbd>−</kbd> · <kbd>F</kbd> fit map. From far away tokens show as dots and the grid skips lines: point at a dot to see who it is</dd>
           <dt>Move token</dt><dd>Drag it · arrow keys move 1 <span class="cell-one">square</span></dd>
           <dt>Free place</dt><dd>Hold <kbd>Alt</kbd> or <kbd>Shift</kbd> while dropping</dd>
           <dt>Duplicate</dt><dd><kbd>Ctrl</kbd>+<kbd>D</kbd></dd>
@@ -434,6 +435,7 @@
     </div>
 
     <div class="hud zoom">
+      <span id="gridNote" class="grid-note" hidden></span>
       <button id="zoomOut" class="icon-btn" title="Zoom out (−)" aria-label="Zoom out">&minus;</button>
       <button id="zoomReset" class="zoom-label" title="Zoom to 100%">100%</button>
       <button id="zoomIn" class="icon-btn" title="Zoom in (+)" aria-label="Zoom in">+</button>

@@ -102,7 +102,7 @@ input[type=checkbox] { accent-color: var(--accent); margin: 0; width: 14px; heig
 .fields.size-count { grid-template-columns: 1fr 76px; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; }
 
-input[type=text], input[type=number], select {
+input[type=text], input[type=search], input[type=number], select {
   background: var(--bg);
   border: 1px solid var(--line);
   color: var(--text);
@@ -114,7 +114,7 @@ input[type=text], input[type=number], select {
   height: 30px;
 }
 select { padding-right: 4px; cursor: pointer; }
-input[type=text]:focus, input[type=number]:focus, select:focus {
+input[type=text]:focus, input[type=search]:focus, input[type=number]:focus, select:focus {
   outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 2px rgba(226,173,85,.2);
@@ -199,6 +199,7 @@ details.sub summary:hover, details.help summary:hover { color: var(--text); }
 .token-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; max-height: 280px; overflow-y: auto; scrollbar-width: thin; }
 .token-list li { display: flex; align-items: center; gap: 9px; padding: 4px 4px 4px 6px; border-radius: 6px; cursor: pointer; }
 .token-list li:hover { background: var(--panel-2); }
+.token-list .blank { flex: none; padding: 0; margin-bottom: -1px; visibility: hidden; pointer-events: none; } /* rows that aren't drawn */
 .token-list li.on { background: rgba(226,173,85,.14); }
 .token-list .dot { width: 20px; height: 20px; border-radius: 50%; flex: none; background: var(--c) center / cover no-repeat; border: 2px solid var(--ring); }
 .token-list .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -334,6 +335,11 @@ body.has-map #mapImg { display: block; }
   backdrop-filter: blur(6px);
 }
 .zoom .sep { width: 1px; height: 18px; background: var(--line); margin: 0 4px; }
+.grid-note { color: var(--muted); font-size: 12px; padding: 0 8px 0 6px; white-space: nowrap; }
+@media (max-width: 1100px) { /* no room beside the buttons: above them, unless the dice are there */
+  .grid-note { position: absolute; right: 0; bottom: calc(100% + 6px); padding: 4px 9px; background: rgba(21,23,28,.92); border: 1px solid var(--line); border-radius: 8px; }
+  #viewport:has(#diceTray:not([hidden])) .grid-note { display: none; }
+}
 .zoom-label {
   appearance: none; border: 0; background: transparent; color: var(--text);
   font: 12px/1 ui-monospace, Consolas, monospace; min-width: 50px; height: 28px; border-radius: 6px; cursor: pointer;
@@ -455,6 +461,26 @@ body.has-map #empty { display: none; }
 .token.hit-new::before { animation: hit-glow .6s ease-out; }
 @keyframes hit-pulse { from { transform: scale(1.45); opacity: 0; } to { transform: scale(1); opacity: 1; } }
 @keyframes hit-glow { from { opacity: 1; transform: scale(1.3); } to { opacity: .55; transform: scale(1); } }
+
+/* ---------- seen from far away (see syncDetail in app.js) ----------
+   --dot: the smallest a token gets, in squares. --k: how much bigger than life that makes this one.
+   Everything on a token is sized with --iz and --siz, so those shrink by as much to stay the same on screen. */
+#world { --wiz: var(--iz, 1); --wsiz: var(--siz, 1); }
+#world.dots .token {
+  --k: max(1, var(--dot, 0) * var(--q, 1));
+  --iz: calc(var(--wiz) / var(--k));
+  --siz: calc(var(--wsiz) / var(--k));
+  scale: var(--k);
+}
+#world.far .token .label, #world.far .token .badge, #world.far .token::before { display: none; }
+#world.far .token .disc { border-width: calc(2px * var(--iz, 1)) !important; } /* its color has to show round a picture too */
+#world.far .token:not(.selected, .drop-target) .disc { box-shadow: none; }
+#world.far .token:not(.selected, .drop-target, :hover) .cap { display: none; }
+#world.far .token::after { /* in an area: a slimmer ring, to suit a dot */
+  inset: calc(-5px * var(--iz, 1));
+  -webkit-mask-image: radial-gradient(farthest-side, transparent calc(100% - 3px * var(--iz, 1)), #000 calc(100% - 2.5px * var(--iz, 1)));
+          mask-image: radial-gradient(farthest-side, transparent calc(100% - 3px * var(--iz, 1)), #000 calc(100% - 2.5px * var(--iz, 1)));
+}
 
 /* shape picker */
 .seg { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
