@@ -76,6 +76,14 @@
             </select>
           </label>
         </div>
+        <label class="field">Coordinates (A1, B2, …)
+          <select id="gridCoords">
+            <option value="off">Off</option>
+            <option value="edges">Around the edges</option>
+            <option value="inside">Every tile</option>
+            <option value="cells">Edges and every tile</option>
+          </select>
+        </label>
       </section>
 
       <!-- ADD TOKENS -->
@@ -244,6 +252,7 @@
           <dt>Delete</dt><dd><kbd>Del</kbd></dd>
           <dt>Undo / redo</dt><dd><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd></dd>
           <dt>Grid / names</dt><dd><kbd>G</kbd> / <kbd>N</kbd></dd>
+          <dt>Coordinates</dt><dd><kbd>C</kbd></dd>
           <dt>Hide panel</dt><dd><kbd>Tab</kbd></dd>
           <dt>Token picture</dt><dd>Drop an image file onto a token</dd>
           <dt>Area template</dt><dd><kbd>T</kbd> places one · click a template to select it</dd>
@@ -265,6 +274,7 @@
     <div id="world">
       <img id="mapImg" alt="" draggable="false">
       <svg id="gridSvg" aria-hidden="true"><path id="gridPath" fill="none"/></svg>
+      <canvas id="coordCells" class="coords" aria-hidden="true" hidden></canvas>
       <svg id="tplSvg" width="1" height="1" aria-hidden="true"></svg>
       <div id="noteLayer"></div>
       <svg id="rpSvg" width="1" height="1" aria-hidden="true"></svg>
@@ -280,6 +290,8 @@
         <div id="calibRect"></div>
       </div>
     </div>
+
+    <canvas id="coordEdges" class="coords" aria-hidden="true" hidden></canvas>
 
     <div id="empty" class="empty">
       <div class="empty-card hud">

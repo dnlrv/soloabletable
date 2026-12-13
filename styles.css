@@ -249,6 +249,7 @@ kbd {
 }
 body.has-map #mapImg { display: block; }
 #gridSvg, #guideSvg, #hexGhostSvg { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.coords { position: absolute; left: 0; top: 0; transform-origin: 0 0; pointer-events: none; } /* names of the squares */
 #gridSvg.hex { overflow: hidden; } /* hex lines start a little outside the map */
 #gridSvg.hex path { stroke-linecap: round; }
 #tokenLayer, #guideLayer { position: absolute; left: 0; top: 0; }

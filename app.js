@@ -123,6 +123,7 @@
     showNames: false,        // name tags show on hover/selection unless turned on
     showLabels: true,        // label pills under tokens (otherwise on hover/selection)
     showNotes: true,
+    coords: 'off',           // names of the squares: 'off', 'edges' (round the map), 'inside' (in every square) or 'cells' (both)
   };
   let selectedId = null;     // selected token
   let selectedTplId = null;  // selected template (only one of the two is ever set)
@@ -200,7 +201,7 @@
   function stateRecord() {
     return {
       v: 1, grid: S.grid, tokens: S.tokens, templates: S.templates, labels: S.labels, notes: S.notes, savedRolls: S.savedRolls, rollGroups: S.rollGroups, hitRule: S.hitRule,
-      images: usedImages(), view: S.view, showNames: S.showNames, showLabels: S.showLabels, showNotes: S.showNotes,
+      images: usedImages(), view: S.view, showNames: S.showNames, showLabels: S.showLabels, showNotes: S.showNotes, coords: S.coords,
     };
   }
   async function saveState() {
@@ -532,6 +533,7 @@
     $('zoomReset').textContent = Math.round(z * 100) + '%';
     if (z !== tplZoom) renderTemplates(); // template outlines/handles are drawn at a fixed on-screen size
     placeRollMenu();
+    coordsSoon();
   }
   function zoomAt(cx, cy, nz) {
     const r = viewport.getBoundingClientRect();
@@ -550,7 +552,8 @@
     if (!S.map) {
       S.view = { x: r.width / 2, y: r.height / 2, z: 1 };
     } else {
-      const z = Math.min((r.width - 40) / S.map.width, (r.height - 40) / S.map.height);
+      const edge = coordsRound() ? 60 : 40; // room for the coordinates
+      const z = Math.min((r.width - edge) / S.map.width, (r.height - edge) / S.map.height);
       S.view = { z, x: (r.width - S.map.width * z) / 2, y: (r.height - S.map.height * z) / 2 };
     }
     applyView(); changed();
@@ -566,7 +569,7 @@
   // ------------------------------------------------------------------ grid
   function renderGrid() {
     const g = S.grid, m = S.map;
-    syncDetail();
+    syncDetail(); coordsSoon();
     gridSvg.style.display = g.show && m ? '' : 'none';
     const note = !m || !g.show || gridEvery === 1 ? '' : gridEvery ? `1 line = ${gridEvery} squares` : 'Zoom in to see the hexes';
     $('gridNote').textContent = note;
@@ -632,6 +635,124 @@
     }
     return d;
   }
+  // ---- coordinates, like on a chess board: letters for columns, numbers for rows, from the top left (A1, B7, AC12)
+  const COORDS = ['off', 'edges', 'inside', 'cells'];
+  const coordsRound = () => S.coords === 'edges' || S.coords === 'cells', coordsInside = () => S.coords === 'inside' || S.coords === 'cells';
+  const colName = (i) => { let s = ''; for (i += 1; i > 0; i = Math.floor((i - 1) / 26)) s = String.fromCharCode(65 + ((i - 1) % 26)) + s; return s; };
+  const cellName = (x, y, size = 1) => {
+    let cx = Math.floor(x + 1e-6), cy = Math.floor(y + 1e-6);
+    if (isHex()) {
+      const a = hexAnchor(size), { q, r } = hexAt(x + size / 2 - a.x, y + size / 2 - a.y);
+      ({ x: cx, y: cy } = hexXY(q + Math.floor(r / 2), r));
+    }
+    return cx >= 0 && cy >= 0 ? colName(cx) + (cy + 1) : 'off-grid';
+  };
+  function cellCenter(col, row) { // both from 0; the answer is in squares
+    if (!isHex()) return { x: col + 0.5, y: row + 0.5 };
+    const p = hexXY(col, row);
+    return hexCenter(p.x - Math.floor(p.y / 2), p.y);
+  }
+  // The columns (or rows) that are on the map. at(i): where the middle of one is on screen. Every other row of
+  // hexes sits half a hex along, so a column of them zigzags: its letter goes in the middle of the zigzag.
+  function coordAxis(across) {
+    const g = S.grid, s = g.size, z = S.view.z, key = across ? 'x' : 'y';
+    const mid = (i) => cellCenter(across ? i : 0, across ? 0 : i)[key];
+    const gap = mid(1) - mid(0), off = across ? g.offX : g.offY, end = across ? S.map.width : S.map.height;
+    const lean = isHex() && gap === 1 ? 0.25 : 0;
+    const first = Math.max(0, Math.ceil((0.01 - off / s - mid(0)) / gap)), last = Math.floor(((end - off) / s - 0.01 - mid(0)) / gap);
+    return { first, last, step: gap * s * z, at: (i) => S.view[key] + (off + (mid(i) + lean) * s) * z };
+  }
+  const coordCells = $('coordCells'), coordEdges = $('coordEdges');
+  const coordFont = (px) => `600 ${px}px ${getComputedStyle(document.documentElement).fontFamily}`;
+  function coordCanvas(el, w, h) { // an empty canvas the size of the map area, sharp on any screen
+    const k = window.devicePixelRatio || 1, ctx = el.getContext('2d');
+    el.width = Math.round(w * k); el.height = Math.round(h * k);
+    el.style.width = w + 'px'; el.style.height = h + 'px';
+    ctx.setTransform(k, 0, 0, k, 0, 0);
+    return ctx;
+  }
+  const widestCol = (ctx, cols) => { // of the last 26 columns: between them they have every last letter
+    let w = 0;
+    for (let i = Math.max(cols.first, cols.last - 25); i <= cols.last; i++) w = Math.max(w, ctx.measureText(colName(i)).width);
+    return w;
+  };
+  let coordsQueued = false;
+  function coordsSoon() { // at most once per frame, however often the view moves
+    if (coordsQueued) return;
+    coordsQueued = true;
+    requestAnimationFrame(() => { coordsQueued = false; drawCoords(); });
+  }
+  function drawCoords() { // true: the squares are too small to have their names in them
+    const w = viewport.clientWidth, h = viewport.clientHeight;
+    coordEdges.hidden = coordCells.hidden = true;
+    if (!S.map || S.coords === 'off' || !w || !h) return false;
+    const cols = coordAxis(true), rows = coordAxis(false);
+    if (cols.last < cols.first || rows.last < rows.first) return false;
+    coordEdges.hidden = !coordsRound();
+    coordCells.hidden = !coordsInside();
+    if (coordsRound()) drawCoordEdges(coordCanvas(coordEdges, w, h), cols, rows, w, h);
+    return coordsInside() && !drawCoordCells(coordCanvas(coordCells, w, h), cols, rows, w, h);
+  }
+  // A frame round the map. Where the map reaches past the screen, the frame stays at the edge of the screen.
+  function drawCoordEdges(ctx, cols, rows, w, h) {
+    const px = clamp(Math.round(S.grid.size * S.view.z * 0.3), 13, 18), { x, y, z } = S.view;
+    ctx.font = coordFont(px);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const wide = (s) => ctx.measureText(s).width;
+    const letters = widestCol(ctx, cols), numbers = wide('0'.repeat(String(rows.last + 1).length));
+    const bw = Math.ceil(numbers) + 12, bh = px + 8;
+    const x0 = Math.max(x, bw), x1 = Math.min(x + S.map.width * z, w - bw), y0 = Math.max(y, bh), y1 = Math.min(y + S.map.height * z, h - bh);
+    if (x1 - x0 < bw || y1 - y0 < bh) return; // hardly any map in sight
+    ctx.fillStyle = '#0e0f13';
+    ctx.fillRect(x0 - bw, y0 - bh, x1 - x0 + 2 * bw, bh);
+    ctx.fillRect(x0 - bw, y1, x1 - x0 + 2 * bw, bh);
+    ctx.fillRect(x0 - bw, y0, bw, y1 - y0);
+    ctx.fillRect(x1, y0, bw, y1 - y0);
+    ctx.fillStyle = '#e8e5dd';
+    const strip = (axis, name, room, size, from, to, put) => {
+      // no room for all of them: every 2nd, 5th, 10th, ...
+      const n = [1, 2, 5, 10, 20, 50].find((k) => k * axis.step >= room) || 100;
+      const start = Math.max(axis.first, Math.floor((from - axis.at(0)) / axis.step)), end = Math.min(axis.last, Math.ceil((to - axis.at(0)) / axis.step));
+      for (let i = start; i <= end; i++) {
+        if ((i + 1) % n && (i || (n - 1) * axis.step < room)) continue;
+        const text = name(i), long = size(text), half = Math.max(axis.step, long) / 2, c = axis.at(i);
+        const a = Math.max(c - half, from), b = Math.min(c + half, to); // the part of it in sight
+        if (b - a > long - 0.5) put(text, clamp(c, a + long / 2, b - long / 2));
+      }
+    };
+    strip(cols, colName, letters + 7, wide, x0, x1, (t, at) => { ctx.fillText(t, at, y0 - bh / 2 + 1); ctx.fillText(t, at, y1 + bh / 2 + 1); });
+    strip(rows, (i) => String(i + 1), px + 5, () => px, y0, y1, (t, at) => { ctx.fillText(t, x0 - bw / 2, at + 1); ctx.fillText(t, x1 + bw / 2, at + 1); });
+  }
+  // The name in each square, in the corner a token leaves free (in a hex: near the top). It's part of the map,
+  // under everything on it, but drawn at screen size so it stays sharp.
+  function drawCoordCells(ctx, cols, rows, w, h) {
+    const { x, y, z } = S.view, g = S.grid, cell = g.size * z, hex = isHex(), px = clamp(Math.round(cell * 0.2), 10, 18);
+    coordCells.style.transform = `scale(${1 / z}) translate(${-x}px, ${-y}px)`;
+    ctx.font = coordFont(px);
+    if (widestCol(ctx, cols) + ctx.measureText(rows.last + 1).width > cell * 0.9) return false; // too small to read
+    ctx.textAlign = hex ? 'center' : 'left'; ctx.textBaseline = hex ? 'middle' : 'top';
+    ctx.fillStyle = g.color; ctx.strokeStyle = inkFor(g.color);
+    ctx.lineWidth = 3; ctx.lineJoin = 'round';
+    const within = (axis, size) => [Math.max(axis.first, Math.floor(-axis.at(0) / axis.step) - 1), Math.min(axis.last, Math.ceil((size - axis.at(0)) / axis.step) + 1)];
+    const up = !hex ? 0.5 : g.type === 'hexflat' ? 0.32 : 0.22; // as high as there's room for
+    const [c0, c1] = within(cols, w), [r0, r1] = within(rows, h), right = x + S.map.width * z, bottom = y + S.map.height * z;
+    for (let c = c0; c <= c1; c++) for (let r = r0; r <= r1; r++) {
+      const m = cellCenter(c, r), cx = x + (g.offX + m.x * g.size) * z, cy = y + (g.offY + m.y * g.size) * z;
+      if (cx > right - 1 || cy > bottom - 1) continue; // half a hex sticking out
+      const tx = hex ? cx : cx - cell / 2 + 4, ty = cy - cell * up + (hex ? 0 : 4), text = colName(c) + (r + 1);
+      ctx.globalAlpha = 0.45; ctx.strokeText(text, tx, ty);
+      ctx.globalAlpha = 0.85; ctx.fillText(text, tx, ty);
+    }
+    return true;
+  }
+  let coordsOn = 'edges'; // what the C key turns on: whichever you used last
+  function setCoords(mode) {
+    S.coords = mode;
+    if (mode !== 'off') coordsOn = mode;
+    $('gridCoords').value = mode;
+    if (drawCoords() && !coordsRound()) toast('Zoom in to see the names: the tiles are too small for them right now.', 4000);
+    changed();
+  }
   // Switching between squares and hexes moves each token to the nearest free cell. Where it stood is
   // remembered until you move it, so switching back puts it exactly where it was.
   const gridHome = new Map(); // token id -> { type, x, y: where it really belongs; cx, cy: where the switch put it }
@@ -673,6 +794,7 @@
     $('gridSnap').checked = g.snap;
     $('gridFeet').value = g.feet;
     $('gridDiag').value = g.diag;
+    $('gridCoords').value = S.coords;
     $('showNames').checked = S.showNames;
     $('showLabels').checked = S.showLabels;
     $('showNotes').checked = S.showNotes;
@@ -1439,7 +1561,7 @@
       const data = {
         app: APP_ID, version: 1, savedAt: new Date().toISOString(),
         grid: S.grid, tokens: S.tokens, templates: S.templates, labels: S.labels, notes: S.notes, savedRolls: S.savedRolls, rollGroups: S.rollGroups, hitRule: S.hitRule,
-        images: usedImages(), showNames: S.showNames, showLabels: S.showLabels, showNotes: S.showNotes,
+        images: usedImages(), showNames: S.showNames, showLabels: S.showLabels, showNotes: S.showNotes, coords: S.coords,
         map: S.map ? { name: S.map.name, page: S.map.page, image: await blobToDataUrl(S.map.blob) } : null,
       };
       const base = (S.map ? S.map.name.replace(/\.[^.]+$/, '') : 'scene').replace(/[\\/:*?"<>|]+/g, '_');
@@ -1584,6 +1706,8 @@
     S.showNames = !!d.showNames;
     S.showLabels = d.showLabels !== false;
     S.showNotes = d.showNotes !== false;
+    if (COORDS.includes(d.coords)) S.coords = d.coords; // older files don't say: leave it as it is
+    if (S.coords !== 'off') coordsOn = S.coords;
   }
   const importScene = queued(async (file) => {
     const data = await readAppFile(file);
@@ -3561,16 +3685,7 @@
   }
 
   // ---- move descriptions ("Goblin 1: C4 → F6 (15 ft)")
-  const colName = (i) => { let s = ''; for (i += 1; i > 0; i = Math.floor((i - 1) / 26)) s = String.fromCharCode(65 + ((i - 1) % 26)) + s; return s; };
   const gridTypeOf = (g) => (g && GRID_TYPES[g.type] ? g.type : 'square');
-  const cellName = (x, y, size = 1) => {
-    let cx = Math.floor(x + 1e-6), cy = Math.floor(y + 1e-6);
-    if (isHex()) {
-      const a = hexAnchor(size), { q, r } = hexAt(x + size / 2 - a.x, y + size / 2 - a.y);
-      ({ x: cx, y: cy } = hexXY(q + Math.floor(r / 2), r));
-    }
-    return cx >= 0 && cy >= 0 ? colName(cx) + (cy + 1) : 'off-grid';
-  };
   const snip = (text, n = 40) => { const t = String(text || '').trim().split('\n')[0]; return t.length > n ? t.slice(0, n - 1) + '…' : t; };
   // a spoken line, kept whole (line breaks shown as " / ")
   const spoken = (text, n = 300) => { const t = String(text || '').trim().replace(/\s*\n+\s*/g, ' / '); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
@@ -4093,7 +4208,8 @@
     moveLine.setAttribute('x2', p.x + w / 2); moveLine.setAttribute('y2', p.y + w / 2);
     const sq = Math.round(squaresBetween(target.x - d.startX, target.y - d.startY) * 10) / 10;
     const ft = S.grid.feet > 0 ? ` · ${Math.round(sq * S.grid.feet * 10) / 10} ft` : '';
-    moveLabel.textContent = cellsText(sq) + ft;
+    const name = S.coords === 'off' ? 'off-grid' : cellName(target.x, target.y, t.size);
+    moveLabel.textContent = (name === 'off-grid' ? '' : `${name} · `) + cellsText(sq) + ft;
     const cur = cellsToPx(t.x, t.y);
     Object.assign(moveLabel.style, { display: 'block', left: cur.x + w / 2 + 'px', top: cur.y - 8 / S.view.z + 'px' });
     return target;
@@ -4528,6 +4644,7 @@
     $('gridShow').addEventListener('change', (e) => { S.grid.show = e.target.checked; linesChanged(); });
     $('gridSnap').addEventListener('change', (e) => { S.grid.snap = e.target.checked; changed(); });
     $('gridDiag').addEventListener('change', (e) => { S.grid.diag = e.target.value; changed(); });
+    $('gridCoords').addEventListener('change', (e) => setCoords(e.target.value));
     $('calibBtn').addEventListener('click', () => (calibrating ? stopCalibrate() : startCalibrate()));
     $('calibN').addEventListener('input', syncCalibHint);
     for (const [type, g] of Object.entries(GRID_TYPES)) {
@@ -4661,7 +4778,7 @@
       const li = e.target.closest('li'), r = li && savedRollById(li.dataset.id);
       if (r) roll(r);
     });
-    new ResizeObserver(() => { placeRollMenu(); if (hexesMissing()) renderGrid(); }).observe(viewport);
+    new ResizeObserver(() => { placeRollMenu(); coordsSoon(); if (hexesMissing()) renderGrid(); }).observe(viewport);
     $('edDup').addEventListener('click', duplicateSelected);
     $('edSay').addEventListener('click', () => openBubble(selectedId, 'speech'));
     $('edThink').addEventListener('click', () => openBubble(selectedId, 'thought'));
@@ -4926,7 +5043,7 @@
       return;
     }
     if (rp) {
-      const viewKey = !(e.ctrlKey || e.metaKey || e.altKey) && ['f', 'F', 'g', 'G', 'n', 'N', 'l', 'L', '+', '=', '-', '_', '0', 'Tab'].includes(e.key);
+      const viewKey = !(e.ctrlKey || e.metaKey || e.altKey) && ['c', 'C', 'f', 'F', 'g', 'G', 'n', 'N', 'l', 'L', '+', '=', '-', '_', '0', 'Tab'].includes(e.key);
       if (!viewKey) {
         const k = e.key;
         if (k === 'ArrowRight' || k === 'ArrowDown') { e.preventDefault(); rpGo(rp.i + 1); }
@@ -4986,6 +5103,9 @@
       case 'f': case 'F': fitMap(); break;
       case 'g': case 'G':
         S.grid.show = !S.grid.show; $('gridShow').checked = S.grid.show; renderGrid(); changed();
+        break;
+      case 'c': case 'C':
+        setCoords(S.coords === 'off' ? coordsOn : 'off');
         break;
       case 'n': case 'N':
         setShown('showNames', !S.showNames);
