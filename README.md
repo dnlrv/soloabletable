@@ -10,14 +10,15 @@ There is nothing to install, no account, and no server: it's a web page, and eve
 
 Don't trust the website? That's cool. Download it and run it completely local. Save your encounters to a json file to load inbetween sessions, or to prepare for future sessions.
 
+**[Open soloabletable](https://dnlrv.github.io/soloabletable/)** in your browser and start playing.
+
 ## Getting started
 
-1. Download this project and keep its files together in one folder.
-2. Open `index.html` in your browser.
-3. Drop a map onto the page, or open **Blank battlefield** in the Map panel to start with an empty one.
-4. Type a name under **Add tokens** and press **Add to map**.
+1. Open the [website](https://dnlrv.github.io/soloabletable/). Or use your own copy: download this project, keep its files together in one folder, and open `index.html` in your browser.
+2. Drop a map onto the page, or open **Blank battlefield** in the Map panel to start with an empty one.
+3. Type a name under **Add tokens** and press **Add to map**.
 
-It works offline, and your board is saved as you go. The next time you open it, **Continue last board** brings it back.
+Your board is saved as you go, and a downloaded copy works offline. The next time you open it, **Continue last board** brings it back.
 
 ## Features
 
@@ -140,6 +141,7 @@ Phones aren't recommended: there isn't enough room for the map and its tools.
 ## Your data
 
 - Nothing you load or make is uploaded. There are no cookies and no tracking.
+- The website is hosted on GitHub Pages, and [GitHub logs the IP addresses of visitors](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages) for security. Opening a downloaded copy from your own computer avoids that.
 - Boards are saved in your browser profile, and only once you've put something on one. Another browser, browser profile, computer login or computer can't see them.
 - **If you share a computer, others may be able to see your boards.** There are no accounts, so anyone using the same browser profile can open your saved boards, delete them, or push them out by making new ones. To leave nothing behind, save a scene file if you want to keep the board, press **New board**, then use **Delete saved boards** on the start screen. Or use a private window, which forgets everything when you close it.
 - Clearing your browsing data also deletes your boards. Only your last 3 are kept, so **save a scene file for anything you want to keep.**
