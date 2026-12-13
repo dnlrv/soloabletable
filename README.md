@@ -10,11 +10,11 @@ There is nothing to install, no account, and no server: it's a web page, and eve
 
 Don't trust the website? That's cool. Download it and run it completely local. Save your encounters to a json file to load inbetween sessions, or to prepare for future sessions.
 
-**[Open soloabletable](https://dnlrv.github.io/soloabletable/)** in your browser and start playing.
+**[Open soloabletable](https://soloabletable.com/)** in your browser and start playing.
 
 ## Getting started
 
-1. Open the [website](https://dnlrv.github.io/soloabletable/). Or use your own copy: download this project, keep its files together in one folder, and open `index.html` in your browser.
+1. Open the [website](https://soloabletable.com/). Or use your own copy: download this project, keep its files together in one folder, and open `index.html` in your browser.
 2. Drop a map onto the page, or open **Blank battlefield** in the Map panel to start with an empty one.
 3. Type a name under **Add tokens** and press **Add to map**.
 
