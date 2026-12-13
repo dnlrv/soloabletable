@@ -388,7 +388,7 @@ body.collapsed .editor { left: 14px; }
 .ed-row:last-child .btn { flex: 1; }
 
 #empty {
-  position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;
+  position: absolute; inset: 0; display: grid; place-items: center; align-content: center; gap: 14px; pointer-events: none;
 }
 body.has-map #empty { display: none; }
 .empty-card {
@@ -400,6 +400,17 @@ body.has-map #empty { display: none; }
 }
 .empty-card h2 { margin: 14px 0 6px; font-size: 18px; font-weight: 650; }
 .empty-card p { margin: 0 0 18px; color: var(--muted); line-height: 1.5; }
+.past { display: grid; gap: 8px; justify-items: center; margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+#pastOlder { display: grid; gap: 4px; justify-items: center; }
+.links-card { /* social links and the project's GitHub page, under the start box */
+  position: relative; pointer-events: auto; max-width: calc(100% - 40px); padding: 6px 8px;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px;
+  border: 1px solid var(--line); border-radius: 12px; background: rgba(21,23,28,.75);
+}
+.links-card svg { width: 16px; height: 16px; fill: currentColor; flex: none; }
+.links-card .btn { display: flex; align-items: center; gap: 7px; text-decoration: none; }
+.links-card .icon-btn { width: 32px; height: 32px; }
+.links-card .sep { width: 1px; height: 18px; background: var(--line); margin: 0 5px; }
 .empty-icon {
   width: 56px; height: 56px; margin: 0 auto; border-radius: 12px;
   background:
@@ -1123,7 +1134,7 @@ body.replaying #hudBar > .touch-only { display: none; }
 
   .btn { min-height: 42px; padding: 8px 14px; }
   .btn.small { min-height: 38px; padding: 7px 12px; font-size: 13px; }
-  .icon-btn { width: 42px; height: 42px; font-size: 20px; }
+  .icon-btn, .links-card .icon-btn { width: 42px; height: 42px; font-size: 20px; }
   .link { padding: 8px 4px; margin: -8px -4px; }
   input[type=text], input[type=search], input[type=number], input[type=color], select { height: 40px; font-size: 15px; }
   input[type=range], #rpScrub { height: 40px; }
@@ -1209,4 +1220,10 @@ body.replaying #hudBar > .touch-only { display: none; }
     .zoom .sep { display: none; }
     .editor, .dice { --bar: 94px; }
   }
+}
+
+@media (max-width: 480px) { /* all the links on one line */
+  .links-card { gap: 1px; }
+  .links-card .icon-btn { width: 38px; }
+  .links-card .sep { margin: 0 1px; }
 }

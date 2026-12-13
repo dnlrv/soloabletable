@@ -125,6 +125,7 @@
     showNotes: true,
     coords: 'off',           // names of the squares: 'off', 'edges' (round the map), 'inside' (in every square) or 'cells' (both)
   };
+  const EMPTY_BOARD = JSON.stringify(S); // what a new board starts as
   let selectedId = null;     // selected token
   let selectedTplId = null;  // selected template (only one of the two is ever set)
   let selectedLblId = null;  // label being edited in the sidebar
@@ -176,9 +177,15 @@
     };
     return {
       get: (k) => tx('readonly', (s) => s.get(k)),
-      set: (k, v) => tx('readwrite', (s) => s.put(v, k)),
-      // several keys in one transaction: all of them are written, or none
-      setMany: (entries) => tx('readwrite', (s) => { let r = null; for (const [k, v] of Object.entries(entries)) r = s.put(v, k); return r; }),
+      keys: () => tx('readonly', (s) => s.getAllKeys()),
+      // several keys in one transaction: all of them are written, or none. Those in ifGone only when there's nothing there.
+      setMany: (entries, ifGone = {}) => tx('readwrite', (s) => {
+        let r = null;
+        for (const [k, v] of Object.entries(ifGone)) { const has = s.getKey(k); has.onsuccess = () => { if (has.result === undefined) s.put(v, k); }; }
+        for (const [k, v] of Object.entries(entries)) r = s.put(v, k);
+        return r;
+      }),
+      remove: (keys) => tx('readwrite', (s) => { let r = null; for (const k of keys) r = s.delete(k); return r; }),
     };
   })();
 
@@ -198,24 +205,41 @@
     for (const t of S.tokens) if (t.img && S.images[t.img]) out[t.img] = S.images[t.img];
     return out;
   }
+  // Every board is saved under an id of its own, so two tabs don't write over each other. Which one a tab has open is
+  // in its sessionStorage: a refresh brings it back, and a new visit starts empty, with the earlier boards offered on
+  // the start screen. Nothing is stored before there's something on the board. The id '' is the one board that
+  // versions up to 1.5 kept.
+  const BOARDS_KEPT = 3; // besides the one that's open (the start screen and the Scene panel say so too)
+  let boardId = null;    // null: not saved yet
+  const boardKeys = (id) => ['state', 'map', 'rec'].map((k) => (id ? `${k}:${id}` : k));
+  function setBoardId(id) {
+    boardId = id;
+    try { if (id === null) sessionStorage.removeItem('board'); else sessionStorage.setItem('board', id); } catch { /* no storage: a refresh starts empty too */ }
+  }
+  const hasContent = (b) => ['tokens', 'templates', 'labels', 'notes', 'savedRolls', 'rollGroups'].some((k) => Array.isArray(b[k]) && b[k].length);
+  const worthSaving = () => boardId !== null || !!(S.map || rec || lastRec) || hasContent(S);
+  function saveKeys() { // where this board goes
+    if (boardId === null) setBoardId(uid());
+    return boardKeys(boardId);
+  }
   function stateRecord() {
     return {
-      v: 1, grid: S.grid, tokens: S.tokens, templates: S.templates, labels: S.labels, notes: S.notes, savedRolls: S.savedRolls, rollGroups: S.rollGroups, hitRule: S.hitRule,
+      v: 1, at: Date.now(), grid: S.grid, tokens: S.tokens, templates: S.templates, labels: S.labels, notes: S.notes, savedRolls: S.savedRolls, rollGroups: S.rollGroups, hitRule: S.hitRule,
       images: usedImages(), view: S.view, showNames: S.showNames, showLabels: S.showLabels, showNotes: S.showNotes, coords: S.coords,
     };
   }
-  async function saveState() {
-    clearTimeout(saveTimer);
-    if (!storageOk || rp) return;
-    try { await idb.set('state', stateRecord()); } catch (err) { storageFailed(err); }
-  }
-  async function saveMap() {
-    if (!storageOk) return;
+  function mapRecord() {
     const m = S.map;
-    try {
-      await idb.set('map', m ? { id: m.id, name: m.name, blob: m.blob, pdfBlob: m.pdfBlob || null, page: m.page, pageCount: m.pageCount } : null);
-    } catch (err) { storageFailed(err); }
+    return { id: m.id, name: m.name, blob: m.blob, pdfBlob: m.pdfBlob || null, page: m.page, pageCount: m.pageCount };
   }
+  // (the map is only written when it changes, or when another tab deleted this board in the meantime)
+  async function saveState(more = {}) {
+    clearTimeout(saveTimer);
+    if (!storageOk || rp || !worthSaving()) return;
+    const [state, map] = saveKeys();
+    try { await idb.setMany({ [state]: stateRecord(), ...more }, S.map && !more[map] ? { [map]: mapRecord() } : {}); } catch (err) { storageFailed(err); }
+  }
+  async function saveMap() { if (S.map && !rp) await saveState({ [saveKeys()[1]]: mapRecord() }); }
 
   // ------------------------------------------------------------------ undo / redo (tokens + templates + labels)
   const undoStack = [], redoStack = [];
@@ -1767,6 +1791,110 @@
     toast(`Added ${nameList(added.map((t) => t.name))}${already.length ? `. Already on the map: ${nameList(already.map((t) => t.name))}` : ''}${rolls.full ? `. ${rolls.full}` : ''}`, rolls.full ? 6000 : 4000);
   });
 
+  // ------------------------------------------------------------------ starting, continuing and leaving a board
+  function drawBoard(view = null) { // everything, after S got another board in it
+    syncGridInputs(); renderMapInfo(); renderGrid(); updateUnits(); renderSavedRolls(); renderBoard();
+    if (view && S.map) { S.view = view; applyView(); } else fitMap();
+    renderNotes(); renderNoteList(); renderRecUI();
+  }
+  function resetBoard() {
+    stopPlacing(); stopFinding(); endEdit();
+    if (calibrating) stopCalibrate();
+    if (editingRoll || editingGroup) closeDiceForm();
+    toggleDice(false); clearResults();
+    selectedId = selectedTplId = selectedLblId = null;
+    clearMap();
+    Object.assign(S, JSON.parse(EMPTY_BOARD));
+    undoStack.length = redoStack.length = 0;
+    rec = lastRec = null;
+  }
+  async function openBoard(id) { // false: it isn't there
+    let st, mapRec, recording;
+    try { [st, mapRec, recording] = await Promise.all(boardKeys(id).map((k) => idb.get(k))); } catch (err) { storageFailed(err); }
+    if (!st && !mapRec) return false;
+    resetBoard();
+    setBoardId(id);
+    if (st) {
+      S.images = cleanImages(st.images);
+      loadBoard(st); loadShown(st);
+      S.labels = cleanLabels(st.labels);
+      pruneTokenLabels();
+      S.rollGroups = cleanRollGroups(st.rollGroups);
+      S.savedRolls = cleanSavedRolls(st.savedRolls, S.rollGroups);
+      pruneTokenRolls();
+    }
+    if (mapRec && mapRec.blob) {
+      try {
+        await setMap(mapRec, { fit: false });
+        if (!mapRec.id) saveMap(); // maps saved before ids existed: keep the new id
+      } catch (err) { console.warn(err); }
+    }
+    const v = st && st.view;
+    drawBoard(v && Number.isFinite(v.z) ? { x: num(v.x, 0), y: num(v.y, 0), z: clamp(v.z, 0.03, 12) } : null);
+    loadRecording(recording);
+    return true;
+  }
+  // The earlier boards, newest first, on the start screen. Older ones than that are deleted, and so are empty ones.
+  let past = [];
+  async function showPast() {
+    try {
+      const ids = new Set((await idb.keys()).map((k) => (k.includes(':') ? k.slice(k.indexOf(':') + 1) : '')));
+      ids.delete(boardId);
+      const all = await Promise.all([...ids].map(async (id) => {
+        const [st, map, recording] = await Promise.all(boardKeys(id).map((k) => idb.get(k)));
+        return { id, st: st || {}, map, full: !!map || hasContent(st || {}) || !!(recording && recording.steps.length) };
+      }));
+      const full = all.filter((b) => b.full).sort((a, b) => num(b.st.at, 0) - num(a.st.at, 0));
+      past = full.slice(0, BOARDS_KEPT);
+      const gone = all.filter((b) => !past.includes(b));
+      if (gone.length) await idb.remove(gone.flatMap((b) => boardKeys(b.id)));
+    } catch (err) { past = []; storageFailed(err); }
+    $('pastBoards').hidden = !past.length;
+    $('pastOlder').hidden = past.length < 2;
+    if (!past.length) return;
+    $('pastLast').textContent = aboutBoard(past[0]);
+    $('pastOlder').replaceChildren('Or an earlier one:', ...past.slice(1).map((b) => {
+      const btn = mkEl('button', 'link', aboutBoard(b));
+      btn.dataset.id = b.id;
+      return btn;
+    }));
+  }
+  function aboutBoard({ st, map }) {
+    const n = Array.isArray(st.tokens) ? st.tokens.length : 0;
+    return [map ? snip(map.name.replace(/\.[^.]+$/, '')) : 'No map', n && `${n} token${n === 1 ? '' : 's'}`,
+      st.at && new Date(st.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })].filter(Boolean).join(' · ');
+  }
+  // Nothing may be half done when the board changes: what's being typed counts as finished.
+  function readyToLeave(then) {
+    if (rp) return toast(`Exit the replay first, then ${then}.`);
+    if (rec) return toast(`Stop the recording first, then ${then}.`);
+    if (document.activeElement) document.activeElement.blur();
+    return true;
+  }
+  const continueBoard = queued(async (id) => {
+    if (!readyToLeave('continue that board')) return;
+    await saveState();
+    if (!(await openBoard(id))) toast('That board isn’t there any more.', 4000, true);
+    await showPast();
+  });
+  const newBoard = queued(async () => {
+    if (!readyToLeave('start a new board')) return;
+    if (!worthSaving()) return toast('This board is already empty.');
+    await saveState();
+    if (!storageOk && !confirm('Autosave isn’t available in this browser, so this board can’t be brought back. Start a new one anyway?')) return;
+    const left = boardId;
+    setBoardId(null); resetBoard(); drawBoard();
+    await showPast();
+    toast(past.some((b) => b.id === left) ? 'New board. “Continue last board” brings the other one back.' : 'New board', 3500);
+  });
+  const deletePast = queued(async () => {
+    const n = past.length;
+    if (!confirm(`Delete ${n === 1 ? 'your saved board' : `your ${n} saved boards`} from this browser? This can’t be undone. Scene files you saved aren’t affected.`)) return;
+    try { await idb.remove(past.flatMap((b) => boardKeys(b.id))); } catch (err) { storageFailed(err); }
+    await showPast();
+    toast(n === 1 ? 'Saved board deleted' : 'Saved boards deleted');
+  });
+
   // ------------------------------------------------------------------ toast
   let toastTimer = 0;
   function toast(msg, ms = 2200, isError = false) {
@@ -3298,6 +3426,7 @@
     }
     while (box.children.length > max) box.firstChild.remove();
   }
+  function clearResults() { rolls.length = 0; $('diceLog').replaceChildren(); syncResults(); }
   function syncResults() {
     const none = !rolls.length;
     $('diceNone').hidden = !none;
@@ -3601,7 +3730,7 @@
     $('srColors').firstChild.title = 'Standard gold';
     $('srDelete').addEventListener('click', () => deleteSavedRoll(editingRoll));
     $('diceReset').addEventListener('click', () => { $('diceN').value = 1; $('diceMod').value = 0; syncDiceButtons(); });
-    $('diceClear').addEventListener('click', () => { rolls.length = 0; $('diceLog').replaceChildren(); syncResults(); });
+    $('diceClear').addEventListener('click', clearResults);
     $('diceHudBtn').addEventListener('click', () => toggleDice());
     $('diceClose').addEventListener('click', () => toggleDice(false));
     // opened, or squeezed by the form: keep showing the latest results
@@ -3849,12 +3978,11 @@
   function saveRecSoon() { clearTimeout(recSaveTimer); recSaveTimer = setTimeout(() => saveRecNow(), 400); }
   async function saveRecNow() { // keeps a recording safe across reloads
     clearTimeout(recSaveTimer);
-    if (!storageOk) return;
-    const r = rec || lastRec;
-    const entries = { rec: r ? recRecord(r, !!rec) : null };
+    if (!storageOk || !worthSaving()) return;
+    const r = rec || lastRec, entry = { [saveKeys()[2]]: r ? recRecord(r, !!rec) : null };
     // the scene goes in the same write, so after a reload the two always agree
-    if (!rp) { clearTimeout(saveTimer); entries.state = stateRecord(); }
-    try { await idb.setMany(entries); } catch (err) { storageFailed(err); }
+    if (!rp) return saveState(entry);
+    try { await idb.setMany(entry); } catch (err) { storageFailed(err); }
   }
   function startRecording() {
     if (rec || rp) return;
@@ -3950,9 +4078,7 @@
       $('recLastInfo').textContent = `${n} move${n === 1 ? '' : 's'} · ${new Date(lastRec.startedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`;
     }
   }
-  async function loadRecording() { // resume after a reload
-    let r = null;
-    try { r = await idb.get('rec'); } catch { r = null; }
+  function loadRecording(r) { // resume after a reload
     if (r && r.start && Array.isArray(r.steps)) {
       const states = [r.start];
       for (const s of r.steps) states.push(applyDiff(states[states.length - 1], s.d));
@@ -4946,6 +5072,10 @@
   }
   function bindScene() {
     $('exportBtn').addEventListener('click', exportScene);
+    $('newBoardBtn').addEventListener('click', () => newBoard());
+    $('continueBtn').addEventListener('click', () => { if (past.length) continueBoard(past[0].id); });
+    $('pastOlder').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) continueBoard(b.dataset.id); });
+    $('pastDelete').addEventListener('click', () => deletePast());
     onPick('importInput', ['importBtn', 'recOpenBtn'], importScene);
   }
   function bindView() {
@@ -5124,37 +5254,10 @@
   async function boot() {
     bindUI();
     phoneNotice();
-    let st = null, mapRec = null;
-    try {
-      [st, mapRec] = await Promise.all([idb.get('state'), idb.get('map')]);
-    } catch (err) {
-      storageFailed(err);
-    }
-    if (st) {
-      S.images = cleanImages(st.images);
-      loadBoard(st); loadShown(st);
-      S.labels = cleanLabels(st.labels);
-      pruneTokenLabels();
-      S.rollGroups = cleanRollGroups(st.rollGroups);
-      S.savedRolls = cleanSavedRolls(st.savedRolls, S.rollGroups);
-      pruneTokenRolls();
-      renderSavedRolls();
-      if (st.view && Number.isFinite(st.view.z)) S.view = { x: num(st.view.x, 0), y: num(st.view.y, 0), z: clamp(st.view.z, 0.03, 12) };
-    }
-    syncGridInputs();
-    if (mapRec && mapRec.blob) {
-      try {
-        await setMap(mapRec, { fit: !(st && st.view) });
-        if (!mapRec.id) saveMap(); // maps saved before ids existed: keep the new id
-      } catch (err) { console.warn(err); }
-    }
-    renderMapInfo();
-    renderGrid();
-    updateUnits();
-    renderBoard();
-    if (!st || !st.view || !S.map) fitMap(); else applyView();
-    renderNotes(); renderNoteList();
-    await loadRecording();
+    let id = null;
+    try { id = sessionStorage.getItem('board'); } catch { /* no storage: start empty */ }
+    if (id === null || !(await openBoard(id))) { setBoardId(null); drawBoard(); }
+    await showPast();
   }
 
   boot();
