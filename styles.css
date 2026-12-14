@@ -211,6 +211,32 @@ details.sub summary:hover, details.help summary:hover { color: var(--text); }
 .token-list .none { color: var(--muted); font-size: 12px; cursor: default; padding: 2px 0; }
 .token-list .none:hover { background: none; }
 
+/* private things: yours alone, players can't see them */
+.eye { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.token-list .vis-btn { width: 22px; height: 22px; opacity: 0; }
+.token-list .vis-btn:focus-visible, .token-list li:hover .vis-btn, .token-list li.on .vis-btn, .token-list .vis-btn[aria-pressed=true] { opacity: 1; }
+.token-list .vis-btn + .del { margin-left: -5px; }
+.vis-btn[aria-pressed=true] { color: var(--accent); }
+.private-box { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.private-box .btn { flex: none; }
+
+/* Player View: the buttons for it, and the outline of what players see */
+.pv-open { display: flex; gap: 8px; }
+.pv-open #pvOpen { flex: 1; }
+.check:has(:disabled) { opacity: .5; cursor: default; }
+input[type=checkbox]:disabled { cursor: default; }
+#pvHudLock svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
+#pvHudLock .shut, #pvHudLock[aria-pressed=true] .ajar { display: none; }
+#pvHudLock[aria-pressed=true] .shut { display: inline; }
+#pvHudLock[aria-pressed=true] { color: var(--accent); background: rgba(226,173,85,.12); }
+#pvFrame { position: absolute; border: calc(2px * var(--iz, 1)) dashed #38bdf8; border-radius: calc(4px * var(--iz, 1)); box-shadow: 0 0 0 calc(1px * var(--iz, 1)) rgba(12,13,17,.55); }
+#pvFrame span {
+  position: absolute; left: calc(-2px * var(--iz, 1)); bottom: calc(100% + 5px * var(--iz, 1)); white-space: nowrap;
+  font-size: calc(12px * var(--iz, 1)); font-weight: 650; line-height: 1.3; color: #bae6fd; background: rgba(12,13,17,.85);
+  padding: calc(2px * var(--iz, 1)) calc(7px * var(--iz, 1)); border-radius: calc(5px * var(--iz, 1));
+}
+body.replaying #pvFrame, body.replaying #pvHudLock { display: none; }
+
 /* help */
 .help dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; margin: 10px 0 0; font-size: 12px; }
 .help dt { color: var(--muted); }
@@ -239,9 +265,10 @@ kbd {
 }
 #viewport.panning, #viewport.space { cursor: grabbing; }
 #viewport.space .token { cursor: grabbing; }
-#viewport.calibrating, #viewport.calibrating .token { cursor: crosshair; }
+#viewport.calibrating, #viewport.calibrating .token, #viewport.boxing, #viewport.boxing * { cursor: crosshair; }
 
 #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+#viewport.moving #world { will-change: transform; } /* while you pan, the map moves as one picture. Not all the time: zooming would blur it */
 #mapImg {
   position: absolute; left: 0; top: 0; display: none; max-width: none;
   box-shadow: 0 12px 48px rgba(0,0,0,.65);
@@ -286,6 +313,14 @@ body.has-map #mapImg { display: block; }
   border: 2px solid var(--c);
   display: grid; place-items: center; font-weight: 750; line-height: 1; pointer-events: none;
 }
+.token.priv .disc, .token.priv .badge { opacity: .55; }
+.token .priv-ic { /* top left: the other corners are the number's and the label's */
+  position: absolute; left: -10%; top: -10%; width: 46%; height: 46%; padding: 6%;
+  border-radius: 50%; background: #14161b; color: #fff; pointer-events: none;
+}
+#world.far .token .priv-ic { left: 0; top: 0; width: 100%; height: 100%; padding: 14%; background: rgba(12,13,17,.7); } /* on a dot there's no corner */
+.priv-ic .eye { display: block; width: 100%; height: 100%; }
+.bubble.priv .bubble-shape { opacity: .6; }
 /* caption under a token: label pills, then the name tag */
 .token .cap {
   position: absolute; top: 100%; left: 50%;
@@ -323,11 +358,19 @@ body.has-map #mapImg { display: block; }
   border: calc(1px * var(--iz, 1)) solid var(--accent);
   background: rgba(12,13,17,.9); color: #fff; white-space: nowrap; z-index: 3;
 }
-#calibRect {
+#calibRect, #boxRect {
   position: absolute; display: none;
   border: calc(2px * var(--iz, 1)) solid var(--accent);
   background-color: rgba(226,173,85,.14);
 }
+
+#boxRect { box-shadow: 0 0 0 calc(1px * var(--iz, 1)) rgba(12,13,17,.7), inset 0 0 0 calc(1px * var(--iz, 1)) rgba(12,13,17,.7); } /* seen on light maps too */
+#holdPulse { /* you've held long enough: now it's a box, or it's picked */
+  position: absolute; z-index: 6; width: 96px; height: 96px; margin: -48px 0 0 -48px;
+  border: 3px solid var(--accent); border-radius: 50%; pointer-events: none; opacity: 0;
+}
+#holdPulse.go { animation: hold-pulse .45s ease-out; }
+@keyframes hold-pulse { from { transform: scale(.2); opacity: 1; } to { transform: none; opacity: 0; } }
 
 /* ---------- HUD ---------- */
 .hud { position: absolute; z-index: 5; }
@@ -443,6 +486,8 @@ body.has-map #empty { display: none; }
 .tpl.selected .tpl-shape { fill-opacity: .3; cursor: move; }
 .tpl.preview .tpl-shape { fill-opacity: .26; pointer-events: none; }
 .tpl.preview { opacity: .85; }
+.tpl.priv .tpl-shape { fill-opacity: .1; }
+.tpl.priv.selected .tpl-shape { fill-opacity: .18; }
 .tpl-outline { fill: none; stroke: #fff; stroke-opacity: .9; pointer-events: none; }
 .tpl-origin { fill: #fff; pointer-events: none; }
 .tpl-label {
@@ -499,6 +544,8 @@ body.has-map #empty { display: none; }
 /* shape picker */
 .seg { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
 .seg.three { grid-template-columns: repeat(3, 1fr); }
+.seg.two { grid-template-columns: 1fr 1fr; }
+.seg.vis button { flex-direction: row; justify-content: center; gap: 7px; padding: 5px 2px; font-size: 12px; }
 .seg button {
   appearance: none; border: 1px solid var(--line); background: var(--panel-2); color: var(--muted);
   border-radius: 7px; padding: 6px 2px 5px; font: inherit; font-size: 11px; font-weight: 550; cursor: pointer;
@@ -508,6 +555,8 @@ body.has-map #empty { display: none; }
 .seg button:hover { color: var(--text); background: var(--panel-3); }
 .seg button.on { border-color: var(--accent); color: var(--accent); background: rgba(226,173,85,.1); }
 .seg .tpl-icon { width: 18px; height: 18px; }
+#tplShapes button { cursor: grab; user-select: none; -webkit-touch-callout: none; touch-action: pan-y; } /* they can be dragged onto the map, like the labels */
+.lbl-ghost .tpl-icon { width: 30px; height: 30px; filter: drop-shadow(0 3px 6px rgba(0,0,0,.6)); }
 .tpl-icon { width: 16px; height: 16px; flex: none; fill: currentColor; fill-opacity: .3; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; }
 
 /* template list rows */
@@ -632,6 +681,9 @@ body.lbl-dragging, body.lbl-dragging * { cursor: grabbing !important; }
 /* token card */
 .ed-lbls { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .ed-lbl-pills { display: contents; }
+.gr-count { flex: 1; font-size: 14px; }
+.gr-kinds { display: flex; flex-wrap: wrap; gap: 5px; }
+.cond .of { margin-left: 5px; opacity: .75; font-weight: 500; }
 .ed-lbl-pills .cond { font-size: 12px; padding: 2px 3px 2px 9px; gap: 2px; }
 .cond .x, .rchip .x {
   appearance: none; border: 0; background: transparent; color: inherit; opacity: .65;
@@ -671,6 +723,7 @@ select.lbl-add:hover { color: var(--text); border-color: #4a505c; }
 #noteLayer .note { transform-origin: 0 0; transform: scale(var(--nsc, 1)); }
 .note:focus-within { box-shadow: 0 0 0 2px rgba(226,173,85,.85), 0 8px 20px rgba(0,0,0,.4); }
 .note.dragging { box-shadow: 0 2px 4px rgba(0,0,0,.2), 0 16px 32px rgba(0,0,0,.45); opacity: .95; }
+#viewport .note.selected { box-shadow: 0 0 0 2px #fff, 0 0 0 5px var(--accent), 0 8px 18px rgba(0,0,0,.35); }
 .note.flash { animation: note-flash .8s ease-out; }
 @keyframes note-flash {
   0%, 100% { box-shadow: 0 1px 1px rgba(0,0,0,.18), 0 8px 18px rgba(0,0,0,.35); }
@@ -690,7 +743,10 @@ select.lbl-add:hover { color: var(--text); border-color: #4a505c; }
   color: rgb(var(--note-ink) / .6); font: inherit; font-size: 16px; line-height: 1;
   opacity: 0; transition: opacity .12s, background .12s;
 }
-.note:hover .note-btn, .note:focus-within .note-btn, .note-pin[aria-pressed="true"] { opacity: 1; }
+.note:hover .note-btn, .note:focus-within .note-btn, .note-btn[aria-pressed="true"] { opacity: 1; }
+.note.priv { outline: 2px dashed rgb(var(--note-ink) / .55); outline-offset: -2px; }
+.note.priv .note-bar { background: repeating-linear-gradient(-45deg, var(--paper-2) 0 7px, var(--paper) 7px 14px); }
+.note-eye[aria-pressed="true"] { color: inherit; }
 .note-btn:hover { background: rgb(var(--note-ink) / .14); color: inherit; }
 .note-btn:focus-visible { outline: 2px solid currentColor; outline-offset: 0; }
 .note-color span { width: 12px; height: 12px; border-radius: 50%; background: var(--paper); box-shadow: inset 0 0 0 1.5px rgb(var(--note-ink) / .45); }
@@ -943,6 +999,8 @@ body.recording .dice { max-height: calc(100% - 92px - var(--bar)); } /* stays be
 .dice > * { flex: none; }
 .dice-head { display: flex; align-items: center; gap: 6px; height: 28px; }
 .dice-head b { flex: 1; font-size: 14px; }
+#diceSecret { display: flex; align-items: center; gap: 5px; color: var(--muted); }
+#diceSecret[aria-pressed=true] { border-color: var(--accent); color: var(--accent); background: rgba(226,173,85,.1); }
 .dice-opts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .stepper { display: flex; align-items: center; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); }
 .stepper input[type] {
@@ -976,6 +1034,8 @@ body.recording .dice { max-height: calc(100% - 92px - var(--bar)); } /* stays be
 .dr-label { font-weight: 650; line-height: 1.25; overflow-wrap: anywhere; }
 .dr-name { color: var(--muted); font-size: 12px; font-weight: 600; }
 .dr-flair { margin-left: 4px; font-weight: 650; }
+.dr-secret { display: inline-flex; align-items: center; gap: 3px; margin-left: 4px; vertical-align: -3px; color: var(--accent); }
+.dr-secret .eye { width: 14px; height: 14px; }
 .dr-dice { display: flex; flex-wrap: wrap; gap: 3px; max-height: 66px; overflow-y: auto; scrollbar-width: thin; }
 .dr-dice span { min-width: 20px; padding: 1px 4px; border-radius: 5px; background: var(--panel-3); font-size: 12px; text-align: center; }
 .dr-dice b { padding: 1px 2px; font-size: 12px; }
@@ -1079,6 +1139,21 @@ body.recording .dice { max-height: calc(100% - 92px - var(--bar)); } /* stays be
 body.replaying #diceHudBtn { display: none; }
 @media (prefers-reduced-motion: reduce) { .dice-result .dr-total { animation: none !important; } .die svg { transition: none; } }
 
+/* ---------- the Player View's own window: only the map ---------- */
+.pv-wait, .pv-rolls { display: none; }
+.players #sidebar, .players .hud, .players #empty, .players .drop-overlay, .players .phone-note { display: none !important; }
+.players #app { grid-template-columns: minmax(0, 1fr) !important; }
+.players #viewport, .players #viewport * { cursor: default; pointer-events: none; }
+.players #tokenLayer { isolation: isolate; } /* who's on top is a z-index there */
+.players body:not(.has-map) .pv-wait { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 16px; }
+.players .toast { top: auto !important; bottom: 16px; }
+.players .pv-rolls {
+  position: absolute; left: 16px; right: 16px; bottom: 22px; z-index: 6;
+  display: flex; flex-wrap: wrap-reverse; justify-content: center; gap: 10px;
+}
+.pv-rolls .dice-result { max-width: 420px; background: rgba(21,23,28,.96); box-shadow: 0 10px 30px rgba(0,0,0,.45); animation: pv-roll 12s linear forwards; }
+@keyframes pv-roll { 0%, 95% { opacity: 1; } 100% { opacity: 0; } }
+
 /* ---------- words and buttons for a mouse, or for a finger ---------- */
 .ex-word { display: none; }
 @media not all and (any-pointer: coarse) { .touch-only { display: none !important; } } /* no touch screen at all */
@@ -1159,6 +1234,11 @@ body.replaying #hudBar > .touch-only { display: none; }
 
   .token-list li:not(.blank) { min-height: 42px; }
   .token-list .del { width: 38px; height: 38px; font-size: 18px; opacity: 1; }
+  .token-list .vis-btn { width: 38px; height: 38px; opacity: .55; }
+  .token-list .vis-btn .eye { width: 19px; height: 19px; }
+  .token-list .vis-btn + .del { margin-left: -9px; }
+  .seg.vis button { padding: 10px 2px; font-size: 13px; }
+  #diceSecret, #diceClear { padding: 7px 9px; }
   .token-list .dot { width: 24px; height: 24px; }
   .move-list li { padding: 10px; font-size: 13px; }
   .seg button { padding: 9px 2px 7px; font-size: 12px; }
@@ -1187,7 +1267,7 @@ body.replaying #hudBar > .touch-only { display: none; }
   #rpSpeed { height: 40px; font-size: 13px; }
 
   .note-bar { height: 36px; padding: 0 4px; gap: 3px; }
-  .note-btn { width: 32px; height: 32px; font-size: 20px; opacity: 1; }
+  .note-btn { flex: 0 1 32px; min-width: 20px; height: 32px; font-size: 20px; opacity: 1; } /* narrower on a small note, so they all fit */
   .note-btn svg { width: 17px; height: 17px; }
   .note-color span { width: 17px; height: 17px; }
   .note-colors { top: 40px; }

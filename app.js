@@ -107,6 +107,7 @@
   // Token and template positions are stored in grid squares relative to the grid origin,
   // so re-calibrating the grid keeps them sitting in "their" squares. On a hex grid the same
   // numbers are used: 1 is the width of a hex, so neighbouring hexes are exactly 1 apart.
+  // Tokens, templates and notes can be private: priv: true, and nothing at all when they're viewable (see PRIVATE_KINDS).
   const S = {
     map: null,               // { name, blob, url, width, height, pdfBlob, page, pageCount }
     grid: { ...DEFAULT_GRID },
@@ -124,16 +125,21 @@
     showLabels: true,        // label pills under tokens (otherwise on hover/selection)
     showNotes: true,
     coords: 'off',           // names of the squares: 'off', 'edges' (round the map), 'inside' (in every square) or 'cells' (both)
+    newPrivate: false,       // new tokens, templates and notes start private
+    tplPrivate: false,       // and the templates you place, which have a box of their own; it goes along with newPrivate
+    secretRolls: false,      // dice results stay out of the Player View and the recording
   };
   const EMPTY_BOARD = JSON.stringify(S); // what a new board starts as
   let selectedId = null;     // selected token
   let selectedTplId = null;  // selected template (only one of the two is ever set)
+  let group = null;          // several things selected together, instead of those two (see there)
   let selectedLblId = null;  // label being edited in the sidebar
   let lblDrag = null;        // a label being dragged from the sidebar
   let lblNewColor = LABEL_CYCLE[0];
   let rec = null;            // encounter being recorded
   let lastRec = null;        // the most recent finished recording (save it again / watch it)
-  let rp = null;             // replay being watched (read-only mode)
+  let rp = null;             // replay being watched (read-only mode); in the Player View it's always set
+  let pv = null;             // the Player View window, while it's open (see there)
   let noteColor = NOTE_COLORS[0][1];  // colour for the next new note
   let noteDrag = null;                // a note being moved or resized
   let drag = null;
@@ -151,7 +157,7 @@
   const moveLine = $('moveLine'), hexGhost = $('hexGhost');
   const tokenLayer = $('tokenLayer');
   const tplSvg = $('tplSvg'), tplTopSvg = $('tplTopSvg');
-  const originGhost = $('originGhost'), snapGhost = $('snapGhost'), moveLabel = $('moveLabel'), calibRect = $('calibRect');
+  const originGhost = $('originGhost'), snapGhost = $('snapGhost'), moveLabel = $('moveLabel'), calibRect = $('calibRect'), boxRect = $('boxRect');
   const toastEl = $('toast'), dropOverlay = $('dropOverlay');
   const editor = $('editor'), tplEditor = $('tplEditor');
   const noteLayer = $('noteLayer'), noteHud = $('noteHud'), bubbleLayer = $('bubbleLayer');
@@ -170,7 +176,7 @@
       const db = await open();
       return new Promise((res, rej) => {
         const t = db.transaction('kv', mode);
-        const req = fn(t.objectStore('kv'));
+        const req = fn(t.objectStore('kv'), t);
         t.oncomplete = () => res(req.result);
         t.onerror = t.onabort = () => rej(t.error);
       });
@@ -179,10 +185,12 @@
       get: (k) => tx('readonly', (s) => s.get(k)),
       keys: () => tx('readonly', (s) => s.getAllKeys()),
       // several keys in one transaction: all of them are written, or none. Those in ifGone only when there's nothing there.
-      setMany: (entries, ifGone = {}) => tx('readwrite', (s) => {
+      // leaving: the page is going away, and the browser drops whatever it hasn't been told is complete (so no ifGone then).
+      setMany: (entries, ifGone = {}, leaving = false) => tx('readwrite', (s, t) => {
         let r = null;
         for (const [k, v] of Object.entries(ifGone)) { const has = s.getKey(k); has.onsuccess = () => { if (has.result === undefined) s.put(v, k); }; }
         for (const [k, v] of Object.entries(entries)) r = s.put(v, k);
+        if (leaving && t.commit) t.commit();
         return r;
       }),
       remove: (keys) => tx('readwrite', (s) => { let r = null; for (const k of keys) r = s.delete(k); return r; }),
@@ -193,6 +201,7 @@
   function changed() {
     if (rp) return; // watching a replay: your own scene stays as it was
     clearTimeout(saveTimer); saveTimer = setTimeout(saveState, 500);
+    syncPrivacy(); syncGroup();
     recordSoon();
   }
   function storageFailed(err) {
@@ -211,7 +220,7 @@
   // versions up to 1.5 kept.
   const BOARDS_KEPT = 3; // besides the one that's open (the start screen and the Scene panel say so too)
   let boardId = null;    // null: not saved yet
-  const boardKeys = (id) => ['state', 'map', 'rec'].map((k) => (id ? `${k}:${id}` : k));
+  const boardKeys = (id) => ['state', 'map', 'rec', 'recpics'].map((k) => (id ? `${k}:${id}` : k)); // (recpics: see saveRecNow)
   function setBoardId(id) {
     boardId = id;
     try { if (id === null) sessionStorage.removeItem('board'); else sessionStorage.setItem('board', id); } catch { /* no storage: a refresh starts empty too */ }
@@ -226,18 +235,22 @@
     return {
       v: 1, at: Date.now(), grid: S.grid, tokens: S.tokens, templates: S.templates, labels: S.labels, notes: S.notes, savedRolls: S.savedRolls, rollGroups: S.rollGroups, hitRule: S.hitRule,
       images: usedImages(), view: S.view, showNames: S.showNames, showLabels: S.showLabels, showNotes: S.showNotes, coords: S.coords,
+      newPrivate: S.newPrivate, tplPrivate: S.tplPrivate, secretRolls: S.secretRolls,
     };
   }
   function mapRecord() {
     const m = S.map;
     return { id: m.id, name: m.name, blob: m.blob, pdfBlob: m.pdfBlob || null, page: m.page, pageCount: m.pageCount };
   }
+  async function store(entries, ifGone, leaving) { // true: it's saved
+    try { await idb.setMany(entries, leaving ? {} : ifGone, leaving); return true; } catch (err) { storageFailed(err); }
+  }
   // (the map is only written when it changes, or when another tab deleted this board in the meantime)
-  async function saveState(more = {}) {
+  async function saveState(more = {}, leaving = false, ifGone = {}) {
     clearTimeout(saveTimer);
     if (!storageOk || rp || !worthSaving()) return;
     const [state, map] = saveKeys();
-    try { await idb.setMany({ [state]: stateRecord(), ...more }, S.map && !more[map] ? { [map]: mapRecord() } : {}); } catch (err) { storageFailed(err); }
+    return store({ [state]: stateRecord(), ...more }, S.map && !more[map] ? { [map]: mapRecord(), ...ifGone } : ifGone, leaving);
   }
   async function saveMap() { if (S.map && !rp) await saveState({ [saveKeys()[1]]: mapRecord() }); }
 
@@ -252,6 +265,7 @@
   }
   function restore(snap) {
     const d = JSON.parse(snap);
+    keepPrivacy(d);
     S.tokens = d.tokens || [];
     S.templates = d.templates || [];
     if (GRID_TYPES[d.gridType] && d.gridType !== S.grid.type) {
@@ -270,6 +284,14 @@
     if (!tplById(selectedTplId)) selectedTplId = null;
     if (!lblById(selectedLblId)) selectedLblId = null;
     renderBoard(); changed();
+  }
+  // Undo never shows players something: whether a thing is private stays as it is now. (One that comes back after
+  // being deleted is what it was then.)
+  function keepPrivacy(d) {
+    for (const k of PRIVATE_KINDS) {
+      const now = new Map(S[k].map((o) => [o.id, !!o.priv]));
+      for (const o of d[k] || []) if (now.has(o.id)) markPrivate(o, now.get(o.id));
+    }
   }
   function undo() {
     if (!undoStack.length) return toast('Nothing to undo');
@@ -558,6 +580,7 @@
     if (z !== tplZoom) renderTemplates(); // template outlines/handles are drawn at a fixed on-screen size
     placeRollMenu();
     coordsSoon();
+    if (pv) pvView();
   }
   function zoomAt(cx, cy, nz) {
     const r = viewport.getBoundingClientRect();
@@ -834,7 +857,7 @@
   const byId = (id) => S.tokens.find((t) => t.id === id);
 
   function buildTokenEl(t) {
-    const el = mkEl('div', 'token' + (t.id === selectedId ? ' selected' : ''));
+    const el = mkEl('div', 'token' + (tokSelected(t.id) ? ' selected' : '') + (t.priv ? ' priv' : ''));
     el.dataset.id = t.id;
     if (t.size !== 1) el.style.setProperty('--q', String(1 / Math.sqrt(t.size))); // big ones make bigger dots, but not by as much
     const px = t.size * S.grid.size;
@@ -857,6 +880,11 @@
       badge.style.fontSize = px * 0.24 + 'px';
       badge.style.borderWidth = Math.max(1, px * 0.035) + 'px';
       el.appendChild(badge);
+    }
+    if (t.priv) {
+      const eye = mkEl('div', 'priv-ic');
+      eye.innerHTML = EYE_OFF_SVG;
+      el.appendChild(eye);
     }
     // caption under the token: label pills, then the name tag
     const cap = mkEl('div', 'cap');
@@ -891,6 +919,76 @@
       el.appendChild(x);
     }
     return el;
+  }
+  // ------------------------------------------------------------------ private or viewable
+  // Private things are yours alone: the Player View isn't told about them, and neither is a recording.
+  const PRIVATE_KINDS = ['tokens', 'templates', 'notes'];
+  const EYE = '<path d="M1.4 8S3.9 3.6 8 3.6 14.6 8 14.6 8 12.1 12.4 8 12.4 1.4 8 1.4 8Z"/><circle cx="8" cy="8" r="1.9"/>';
+  const EYE_SVG = `<svg class="eye" viewBox="0 0 16 16" aria-hidden="true">${EYE}</svg>`;
+  const EYE_OFF_SVG = `<svg class="eye" viewBox="0 0 16 16" aria-hidden="true">${EYE}<path d="M3 13.6 13 2.4"/></svg>`;
+  function markPrivate(o, on) { if (on) o.priv = true; else delete o.priv; return o; }
+  function eyeBtn(o, name, cls = 'icon-btn vis-btn') { // what it shows is how it is now
+    const b = mkEl('button', cls);
+    syncEyeBtn(b, o, name);
+    return b;
+  }
+  function syncEyeBtn(b, o, name) {
+    const on = String(!!o.priv);
+    if (b.getAttribute('aria-pressed') !== on) { b.setAttribute('aria-pressed', on); b.innerHTML = o.priv ? EYE_OFF_SVG : EYE_SVG; }
+    b.title = o.priv ? 'Private: players can’t see it. Click to let them.' : 'Viewable: players can see it. Click to make it private.';
+    b.setAttribute('aria-label', `${name} is private`);
+  }
+  function setPrivate(kind, id, on = null) { // on: null switches it over
+    const o = S[kind].find((x) => x.id === id);
+    if (!o || rp || on === !!o.priv) return;
+    markPrivate(o, on === null ? !o.priv : on);
+    privacyChanged(kind);
+    const name = kind === 'tokens' ? o.name : kind === 'templates' ? tplTitle(o) : 'This note';
+    toast(o.priv ? `${name} is private: players can’t see it` : `${name} is viewable: players can see it`);
+  }
+  function privacyChanged(...kinds) {
+    if (kinds.includes('tokens')) renderTokens();
+    if (kinds.includes('templates')) { renderTemplates(); renderTplList(); renderTplEditor(); }
+    if (kinds.includes('notes')) { renderNotes(); renderNoteList(); }
+    syncPrivacy(); changed();
+    if (pv) pvFlush(true); // whatever you were in the middle of, this doesn't wait
+  }
+  const privateNow = () => PRIVATE_KINDS.map((k) => [k, S[k].filter((o) => o.priv).length]).filter(([, n]) => n);
+  const countText = (list) => list.map(([k, n]) => `${n} ${n === 1 ? k.slice(0, -1) : k}`).join(', ');
+  function syncPrivacy() {
+    $('newPrivate').checked = S.newPrivate;
+    $('tplViewable').checked = !S.tplPrivate;
+    $('diceSecret').setAttribute('aria-pressed', String(S.secretRolls));
+    const list = privateNow();
+    $('privateBox').hidden = !list.length;
+    $('privateNow').textContent = countText(list);
+  }
+  function showAllPrivate() {
+    const list = privateNow();
+    if (!list.length || rp) return;
+    if (!confirm(`Let players see everything that’s private now (${countText(list)})?`)) return;
+    for (const [k] of list) for (const o of S[k]) markPrivate(o, false);
+    privacyChanged(...PRIVATE_KINDS);
+    toast('Everything is viewable now');
+  }
+  function syncVis(box, o) { // the Viewable / Private choice in a card
+    for (const b of box.children) {
+      const on = (b.dataset.priv === '1') === !!o.priv;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-checked', String(on));
+    }
+  }
+  function bindVis(boxId, set) {
+    const box = $(boxId);
+    for (const [priv, svg, text, title] of [['0', EYE_SVG, 'Viewable', 'Players can see it (V)'], ['1', EYE_OFF_SVG, 'Private', 'Only you can see it (V)']]) {
+      const b = mkEl('button');
+      b.dataset.priv = priv;
+      b.title = title;
+      b.setAttribute('role', 'radio');
+      b.innerHTML = svg + text;
+      b.addEventListener('click', () => set(priv === '1'));
+      box.append(b);
+    }
   }
   function positionTokenEl(el, t) {
     const p = cellsToPx(t.x, t.y), w = t.size * S.grid.size;
@@ -1007,7 +1105,7 @@
   function tokenRow(t) {
     const li = document.createElement('li');
     li.dataset.id = t.id;
-    if (t.id === selectedId) li.className = 'on';
+    if (tokSelected(t.id)) li.className = 'on';
     const dot = mkEl('span', 'dot');
     paintSwatchLike(dot, t.color, t.img);
     const who = mkEl('span', 'who');
@@ -1045,7 +1143,7 @@
       const sz = mkEl('span', 'sz', t.size === 0.5 ? '½' : `${t.size}×${t.size}`);
       li.appendChild(sz);
     }
-    li.appendChild(del);
+    li.append(eyeBtn(t, t.name), del);
     return li;
   }
 
@@ -1054,10 +1152,11 @@
   let editSnap = null, editPushed = false;
 
   function markSelected() { // selecting a token only moves the highlight, on the map and in the list
-    for (const el of tokenLayer.children) el.classList.toggle('selected', el.dataset.id === selectedId);
-    for (const li of $('tokenList').children) li.classList.toggle('on', !!selectedId && li.dataset.id === selectedId);
+    for (const el of tokenLayer.children) el.classList.toggle('selected', tokSelected(el.dataset.id));
+    for (const li of $('tokenList').children) li.classList.toggle('on', !!li.dataset.id && tokSelected(li.dataset.id));
   }
   function select(id) {
+    dropGroup();
     if (id !== selectedId) endEdit();
     if (id && selectedTplId) { selectedTplId = null; renderTemplates(); renderTplList(); renderTplEditor(); }
     selectedId = id;
@@ -1078,21 +1177,211 @@
     pv.style.color = inkFor(t.color);
     pv.textContent = t.img ? '' : labelFor(t.name).label;
     $('edHush').hidden = !t.bubble;
+    syncVis($('edVis'), t);
     // labels on this token + a picker for the rest of the library
     $('edLabels').replaceChildren(...tokenLbls(t).map((lb) => lblPill(lb, true)));
-    const sel = $('edAddLabel');
-    const avail = S.labels.filter((lb) => !t.labels.includes(lb.id));
+    fillLabelPick($('edAddLabel'), S.labels.filter((lb) => !t.labels.includes(lb.id)), 'It has every label');
+  }
+  function fillLabelPick(sel, avail, none) {
     const sig = avail.map((lb) => lb.id + lb.name).join('|') + '#' + S.labels.length;
     if (sel.dataset.sig !== sig) { // rebuilding an open dropdown would close it
       sel.dataset.sig = sig;
       const opts = [new Option('+ Add label', '')];
       if (!S.labels.length) opts.push(new Option('Create labels in the sidebar first', '__none'));
-      else if (!avail.length) opts.push(new Option('It has every label', '__none'));
+      else if (!avail.length) opts.push(new Option(none, '__none'));
       for (const lb of avail) opts.push(new Option(lb.name, lb.id));
       for (const o of opts) if (o.value === '__none') o.disabled = true;
       sel.replaceChildren(...opts);
     }
     sel.value = '';
+  }
+
+  // ------------------------------------------------------------------ several at once
+  // A group is what you drew a box around, or picked with Shift+click: the ids of tokens, templates and notes. It takes
+  // the place of the one token or template that's selected, and one thing alone is never a group (except a note, which
+  // can't be selected otherwise). Notes that are pinned to the screen, or not shown, are never in it.
+  // Its sets are never changed, only replaced, so a drag can hold on to one to go back to.
+  const canGroup = (kind, o) => kind !== 'notes' || (S.showNotes && !o.pinned);
+  const inGroup = (kind, id) => !!group && group[kind].has(id);
+  const groupOf = (kind) => (group ? S[kind].filter((o) => group[kind].has(o.id) && canGroup(kind, o)) : []);
+  const groupCount = () => PRIVATE_KINDS.map((k) => [k, groupOf(k).length]).filter(([, n]) => n);
+  const groupAll = () => PRIVATE_KINDS.flatMap(groupOf);
+  const tokSelected = (id) => id === selectedId || inGroup('tokens', id);
+  const selection = () => ({ tok: selectedId, tpl: selectedTplId, group });
+  function asGroup({ tok = null, tpl = null, group: g = null }) { // a copy, to add things to
+    return {
+      tokens: new Set(g ? g.tokens : tok ? [tok] : []), templates: new Set(g ? g.templates : tpl ? [tpl] : []), notes: new Set(g ? g.notes : []),
+    };
+  }
+  function setGroup(g, live = false) { // live: you're still drawing the box
+    group = g;
+    const all = groupAll();
+    if (!live && all.length < 2 && !groupOf('notes').length) { // only one thing: it's just selected, as always
+      const tok = groupOf('tokens').length > 0;
+      dropGroup();
+      if (all.length) (tok ? select : selectTpl)(all[0].id);
+      return;
+    }
+    if (selectedId || selectedTplId) {
+      endEdit();
+      selectedId = selectedTplId = null;
+      renderEditor(); renderTplEditor();
+    }
+    markGroup();
+    if (live) $('groupEditor').hidden = true; else renderGroup();
+  }
+  function dropGroup() {
+    if (!group) return;
+    group = null;
+    markGroup(); renderGroup();
+  }
+  function markGroup() {
+    markSelected(); renderTemplates(); renderTplList();
+    for (const [id, el] of noteEls) el.classList.toggle('selected', inGroup('notes', id));
+    for (const li of $('noteList').children) li.classList.toggle('on', inGroup('notes', li.dataset.id));
+  }
+  function syncGroup() { // something changed: is everything in it still there?
+    if (!group || (drag && drag.kind === 'box')) return;
+    if (groupAll().length < 2 && !groupOf('notes').length) setGroup(group); else renderGroup();
+  }
+  function reselect(was) { // as it was, see selection
+    if (was.group) return setGroup(was.group);
+    selectTpl(null); select(byId(was.tok) ? was.tok : null);
+    if (tplById(was.tpl)) selectTpl(was.tpl);
+  }
+  function togglePick(kind, id, was = selection()) { // Shift+click, or hold and let go: one more, or one less
+    const g = asGroup(was), o = S[kind].find((x) => x.id === id);
+    if (!o) return;
+    if (!canGroup(kind, o)) return toast('That note is pinned to the screen: unpin it to select it with other things', 3200);
+    if (!g[kind].delete(id)) g[kind].add(id);
+    setGroup(g);
+  }
+  function renderGroup() {
+    const list = groupCount(), all = groupAll(), ts = groupOf('tokens');
+    $('groupEditor').hidden = !all.length;
+    if (!all.length) return;
+    $('grCount').textContent = `${list.length === 1 ? countText(list) : all.length} selected`;
+    $('grKinds').hidden = list.length === 1;
+    $('grKinds').replaceChildren(...list.map((one) => {
+      const chip = mkEl('span', 'rchip'), text = countText([one]), x = mkEl('button', 'x', '×');
+      x.dataset.kind = one[0];
+      x.title = `Leave out the ${text}`;
+      x.setAttribute('aria-label', x.title);
+      chip.append(mkEl('span', 'nm', text), x);
+      return chip;
+    }));
+    const priv = all.filter((o) => o.priv).length, mixed = priv > 0 && priv < all.length;
+    for (const b of $('grVis').children) {
+      const on = !mixed && (b.dataset.priv === '1') === !!priv;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-checked', String(on));
+    }
+    $('grMixed').hidden = !mixed;
+    $('grMixed').textContent = `Some of each: ${priv} of ${all.length} private`;
+    // the labels on its tokens, with how many have them if it isn't all
+    const uses = (lb) => ts.filter((t) => t.labels.includes(lb.id)).length;
+    $('grLbls').hidden = !ts.length;
+    $('grLabels').replaceChildren(...S.labels.filter(uses).map((lb) => {
+      const pill = lblPill(lb, true), n = uses(lb), x = pill.lastChild;
+      if (n < ts.length) pill.insertBefore(mkEl('span', 'of', `${n}/${ts.length}`), x);
+      x.title = `Take ${lb.name} off ${n === 1 ? 'the token that has it' : `${n} tokens`}`;
+      x.setAttribute('aria-label', x.title);
+      return pill;
+    }));
+    fillLabelPick($('grAddLabel'), S.labels.filter((lb) => uses(lb) < ts.length), 'They all have every label');
+  }
+  function setGroupPrivate(on = null) { // null: switches it over. Some of each: all private first, so it never shows anything by surprise
+    const all = groupAll(), list = groupCount();
+    if (!all.length || rp) return;
+    if (on === null) on = all.some((o) => !o.priv);
+    if (all.every((o) => !!o.priv === on)) return;
+    for (const o of all) markPrivate(o, on);
+    privacyChanged(...list.map(([k]) => k));
+    const what = countText(list) + (all.length === 1 ? ' is' : ' are');
+    toast(on ? `${what} private: players can’t see them` : `${what} viewable: players can see them`);
+  }
+  function deleteGroup() {
+    const list = groupCount();
+    if (!list.length) return;
+    pushHistory();
+    for (const [k] of list) { const gone = new Set(groupOf(k)); S[k] = S[k].filter((o) => !gone.has(o)); }
+    dropGroup();
+    renderNotes(); renderNoteList(); renderBoard(); changed();
+    toast(`Deleted ${countText(list)} (Ctrl+Z undoes it)`, 3200);
+  }
+  // ---- moving together: everything goes the same distance, so it keeps its formation
+  const groupFrom = () => groupAll().map((o) => ({ o, x: o.x, y: o.y }));
+  function groupStep(dx, dy, free) { // on the grid that's whole squares, or from hex to hex
+    if (!S.grid.snap || free || groupAll().length === groupOf('notes').length) return { x: dx, y: dy };
+    if (!isHex()) return { x: Math.round(dx), y: Math.round(dy) };
+    const from = hexCenter(0, 0), { q, r } = hexAt(from.x + dx, from.y + dy), to = hexCenter(q, r);
+    return { x: to.x - from.x, y: to.y - from.y };
+  }
+  function moveGroup(from, step) { for (const { o, x, y } of from) { o.x = x + step.x; o.y = y + step.y; } }
+  const groupMoved = (from) => from.some(({ o, x, y }) => o.x !== x || o.y !== y);
+  function drawGroup(dragging = false) {
+    for (const el of tokenLayer.children) {
+      if (!inGroup('tokens', el.dataset.id)) continue;
+      el.classList.toggle('dragging', dragging);
+      positionTokenEl(el, byId(el.dataset.id));
+    }
+    for (const n of groupOf('notes')) syncNoteEl(noteEls.get(n.id), n);
+    if (groupOf('templates').length) renderTemplates();
+    refreshHits();
+  }
+  function nudgeGroup(dx, dy) {
+    if (!group) return false;
+    const [t] = groupOf('tokens'), [tp] = groupOf('templates');
+    pushHistory();
+    moveGroup(groupFrom(), t ? gridStep(t.x + t.size / 2, t.y + t.size / 2, dx, dy, t.size) : tp ? gridStep(tp.x, tp.y, dx, dy) : { x: dx, y: dy });
+    drawGroup(); changed();
+    return true;
+  }
+  // ---- drawing a box around things
+  function inBox(d) { // a token's center has to be in it, and the whole of a template or a note: what they lie under isn't meant
+    const a = pxToCells(Math.min(d.sx, d.ex), Math.min(d.sy, d.ey)), b = pxToCells(Math.max(d.sx, d.ex), Math.max(d.sy, d.ey));
+    const inside = (x0, y0, x1 = x0, y1 = y0) => x0 >= a.x && y0 >= a.y && x1 <= b.x && y1 <= b.y;
+    const g = asGroup(d.add ? d.was : {}), k = noteScale() / S.view.z / S.grid.size;
+    for (const t of S.tokens) if (inside(t.x + t.size / 2, t.y + t.size / 2)) g.tokens.add(t.id);
+    for (const tp of S.templates) if (inside(...tplBBox(tplGeom(tp)))) g.templates.add(tp.id);
+    for (const n of S.notes) if (canGroup('notes', n) && inside(n.x, n.y, n.x + n.w * k, n.y + n.h * k)) g.notes.add(n.id);
+    return g;
+  }
+  function drawBox(d) {
+    const x = Math.min(d.sx, d.ex), y = Math.min(d.sy, d.ey), w = Math.abs(d.ex - d.sx), h = Math.abs(d.ey - d.sy);
+    Object.assign(boxRect.style, { display: 'block', left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' });
+    const g = inBox(d), key = PRIVATE_KINDS.map((k) => [...g[k]].join()).join('|');
+    if (key !== d.key) { d.key = key; setGroup(g, true); }
+    const n = groupCount(), topEdge = (40 - S.view.y) / S.view.z;
+    moveLabel.textContent = countText(n);
+    Object.assign(moveLabel.style, { display: n.length ? 'block' : 'none', left: x + w / 2 + 'px', top: Math.max(y - 8 / S.view.z, topEdge) + 'px' });
+  }
+  function hideBox() {
+    boxRect.style.display = moveLabel.style.display = 'none';
+    viewport.classList.remove('boxing');
+  }
+  // ---- press and hold: the drag draws a box then, instead of moving the map. With a finger, letting go of what you
+  // held picks it, like Shift+click.
+  const HOLD = 400;
+  function whenHeld(d, still, go) { // still: is this the same press
+    setTimeout(() => {
+      if (!still() || d.moved) return;
+      d.held = true;
+      tapFrom = lastTap = null; // this wasn't a tap
+      const r = viewport.getBoundingClientRect(), pulse = $('holdPulse');
+      pulse.style.left = d.cx - r.left + 'px';
+      pulse.style.top = d.cy - r.top + 'px';
+      pulse.classList.remove('go');
+      void pulse.offsetWidth;
+      pulse.classList.add('go');
+      if (go) go();
+    }, HOLD);
+  }
+  function startBox(d) {
+    const w = toWorld(d.cx, d.cy);
+    Object.assign(d, { kind: 'box', sx: w.x, sy: w.y, ex: w.x, ey: w.y });
+    viewport.classList.remove('panning', 'moving');
+    viewport.classList.add('boxing');
   }
   // ------------------------------------------------------------------ saved rolls on tokens
   // The selected token's rolls show as buttons beside it, and as removable chips in its card.
@@ -1271,9 +1560,11 @@
         name: numbered ? `${name} ${max + i + 1}` : name,
         color: addColor, size, img: imgId, x: spot.x, y: spot.y, labels: [], rolls: [],
       };
+      markPrivate(t, S.newPrivate);
       S.tokens.push(t);
       last = t;
     }
+    dropGroup();
     selectedId = last.id;
     endEdit(); stopFinding();
     renderTokens(); changed();
@@ -1611,7 +1902,7 @@
     };
     const b = t.bubble, text = b && typeof b === 'object' ? bubbleText(b.text) : '';
     if (text) out.bubble = { kind: bubbleKind(b.kind), text };
-    return out;
+    return markPrivate(out, t.priv === true);
   }
   function cleanLabels(arr) {
     const out = [], seen = new Set();
@@ -1627,14 +1918,14 @@
   }
   function cleanNote(n) {
     if (!n || typeof n !== 'object') return null;
-    return {
+    return markPrivate({
       id: typeof n.id === 'string' && n.id ? n.id : uid(),
       text: String(n.text || '').replace(/\r\n?/g, '\n').slice(0, NOTE_TEXT_MAX),
       color: HEX.test(n.color) ? n.color : NOTE_COLORS[0][1],
       x: num(n.x, 0), y: num(n.y, 0),
       w: clamp(num(n.w, 200), NOTE_MIN_W, NOTE_MAX), h: clamp(num(n.h, 150), NOTE_MIN_H, NOTE_MAX),
       pinned: !!n.pinned,
-    };
+    }, n.priv === true);
   }
   // drop label ids that are no longer in the library
   function pruneTokenLabels() {
@@ -1748,6 +2039,7 @@
       const rolls = mergeRolls(cleanSavedRolls(data.savedRolls, groups), groups, S.tokens);
       adoptIds(S.tokens, mergeLabels(cleanLabels(data.labels)), rolls.ids);
       renderSavedRolls();
+      dropGroup();
       selectedId = null; selectedTplId = null; selectedLblId = null;
       stopPlacing(); stopFinding();
       undoStack.length = 0; redoStack.length = 0;
@@ -1783,6 +2075,7 @@
       const spot = findFreeSpot(t.size, c.x, c.y, S.tokens);
       Object.assign(t, { id: uid(), x: spot.x, y: spot.y, img: registerImage(images[t.img]) });
       delete t.bubble; // what they said belongs to the other scene
+      if (S.newPrivate) t.priv = true;
       S.tokens.push(t);
     }
     adoptIds(added, labelIds, rolls.ids);
@@ -1795,22 +2088,23 @@
   function drawBoard(view = null) { // everything, after S got another board in it
     syncGridInputs(); renderMapInfo(); renderGrid(); updateUnits(); renderSavedRolls(); renderBoard();
     if (view && S.map) { S.view = view; applyView(); } else fitMap();
-    renderNotes(); renderNoteList(); renderRecUI();
+    renderNotes(); renderNoteList(); renderRecUI(); syncPrivacy(); pvSoon();
   }
   function resetBoard() {
     stopPlacing(); stopFinding(); endEdit();
     if (calibrating) stopCalibrate();
     if (editingRoll || editingGroup) closeDiceForm();
     toggleDice(false); clearResults();
+    dropGroup();
     selectedId = selectedTplId = selectedLblId = null;
     clearMap();
-    Object.assign(S, JSON.parse(EMPTY_BOARD));
+    Object.assign(S, JSON.parse(EMPTY_BOARD), { newPrivate: S.newPrivate, tplPrivate: S.tplPrivate, secretRolls: S.secretRolls }); // those are about you, not the board
     undoStack.length = redoStack.length = 0;
     rec = lastRec = null;
   }
   async function openBoard(id) { // false: it isn't there
-    let st, mapRec, recording;
-    try { [st, mapRec, recording] = await Promise.all(boardKeys(id).map((k) => idb.get(k))); } catch (err) { storageFailed(err); }
+    let st, mapRec, recording, recPics;
+    try { [st, mapRec, recording, recPics] = await Promise.all(boardKeys(id).map((k) => idb.get(k))); } catch (err) { storageFailed(err); }
     if (!st && !mapRec) return false;
     resetBoard();
     setBoardId(id);
@@ -1822,6 +2116,9 @@
       S.rollGroups = cleanRollGroups(st.rollGroups);
       S.savedRolls = cleanSavedRolls(st.savedRolls, S.rollGroups);
       pruneTokenRolls();
+      S.newPrivate = st.newPrivate === true;
+      S.tplPrivate = (st.tplPrivate ?? st.newPrivate) === true;
+      S.secretRolls = st.secretRolls === true;
     }
     if (mapRec && mapRec.blob) {
       try {
@@ -1831,7 +2128,7 @@
     }
     const v = st && st.view;
     drawBoard(v && Number.isFinite(v.z) ? { x: num(v.x, 0), y: num(v.y, 0), z: clamp(v.z, 0.03, 12) } : null);
-    loadRecording(recording);
+    loadRecording(recording, recPics);
     return true;
   }
   // The earlier boards, newest first, on the start screen. Older ones than that are deleted, and so are empty ones.
@@ -1841,7 +2138,7 @@
       const ids = new Set((await idb.keys()).map((k) => (k.includes(':') ? k.slice(k.indexOf(':') + 1) : '')));
       ids.delete(boardId);
       const all = await Promise.all([...ids].map(async (id) => {
-        const [st, map, recording] = await Promise.all(boardKeys(id).map((k) => idb.get(k)));
+        const [st, map, recording] = await Promise.all(boardKeys(id).slice(0, 3).map((k) => idb.get(k)));
         return { id, st: st || {}, map, full: !!map || hasContent(st || {}) || !!(recording && recording.steps.length) };
       }));
       const full = all.filter((b) => b.full).sort((a, b) => num(b.st.at, 0) - num(a.st.at, 0));
@@ -2005,10 +2302,10 @@
     const below = document.createDocumentFragment(), above = document.createDocumentFragment();
     for (const tp of allTemplates()) {
       const p = tplPx(tp);
-      const sel = tp.id === selectedTplId, isPreview = tp === preview;
+      const one = tp.id === selectedTplId, sel = one || inGroup('templates', tp.id), isPreview = tp === preview, priv = isPreview ? S.tplPrivate : tp.priv;
       const ang = hasAngle(tp.kind) ? tp.angle : 0, a = (ang * Math.PI) / 180;
       const g = svgEl('g', {
-        class: 'tpl' + (sel ? ' selected' : '') + (isPreview ? ' preview' : ''),
+        class: 'tpl' + (sel ? ' selected' : '') + (isPreview ? ' preview' : '') + (priv ? ' priv' : ''),
         transform: `translate(${p.cx} ${p.cy}) rotate(${ang})`,
       });
       g.dataset.id = tp.id;
@@ -2017,6 +2314,7 @@
       shape.setAttribute('fill', tp.color);
       shape.setAttribute('stroke', tp.color);
       shape.setAttribute('stroke-width', 2 * iz);
+      if (priv) shape.setAttribute('stroke-dasharray', `${2 * iz} ${5 * iz}`);
       g.appendChild(shape);
       if (sel) {
         const outline = shape.cloneNode();
@@ -2034,10 +2332,10 @@
         class: 'tpl-label', x: p.cx + along * Math.cos(a), y: p.cy + along * Math.sin(a) + (along ? 0 : 15 * iz),
         'font-size': 12 * iz, 'stroke-width': 3.5 * iz,
       });
-      text.textContent = tplTitle(tp);
+      text.textContent = tplTitle(tp) + (priv ? ' (private)' : '');
       below.appendChild(text);
 
-      if (sel && hasAngle(tp.kind)) { // aim / rotate handle
+      if (one && hasAngle(tp.kind)) { // aim / rotate handle
         // lines/cones: at the far end, but never so far out that a long bolt puts it off-screen
         const reach = tp.kind === 'rect' ? p.l / 2 + 26 * iz : Math.min(p.l, 150 * iz);
         const hx = p.cx + reach * Math.cos(a), hy = p.cy + reach * Math.sin(a);
@@ -2087,7 +2385,7 @@
     for (const tp of S.templates) {
       const li = document.createElement('li');
       li.dataset.id = tp.id;
-      if (tp.id === selectedTplId) li.className = 'on';
+      if (tp.id === selectedTplId || inGroup('templates', tp.id)) li.className = 'on';
       const icon = tplIcon(tp.kind);
       icon.style.color = tp.color;
       const nm = mkEl('span', 'nm', tplTitle(tp));
@@ -2102,7 +2400,7 @@
       del.title = 'Remove template';
       del.setAttribute('aria-label', `Remove ${tplTitle(tp)}`);
       del.textContent = '×';
-      li.append(icon, nm, cnt, del);
+      li.append(icon, nm, cnt, eyeBtn(tp, tplTitle(tp)), del);
       list.appendChild(li);
     }
   }
@@ -2122,6 +2420,7 @@
     setIfIdle($('tplEdA'), Math.round(tp.angle));
     showDims(tplEditor, tp.kind);
     tplEdSwatches.set(tp.color);
+    syncVis($('tplEdVis'), tp);
     const inside = hitsFor(tp.id);
     $('tplEdHitCount').textContent = inside.length
       ? `${inside.length} token${inside.length === 1 ? '' : 's'} in the area (${describeTpl(tp)})`
@@ -2140,6 +2439,7 @@
   }
 
   function selectTpl(id) {
+    dropGroup();
     if (id !== selectedTplId) endEdit();
     if (id && selectedId) {
       selectedId = null;
@@ -2229,24 +2529,46 @@
     tplColor = p.color;
     tplSwatches.set(p.color);
   }
-  function startPlacing() {
+  function startPlacing(dragged = false) { // dragged: it's on its way out of the sidebar, see moveTplDrag
     if (calibrating) stopCalibrate();
-    tuckPanel();
+    if (!dragged) tuckPanel();
     placing = readTplForm();
     select(null); selectTpl(null);
     viewport.classList.add('placing');
     $('tplPlaceBtn').classList.add('active');
     $('placeHintWhat').textContent = tplTitle(placing) + (placing.name ? ` (${describeTpl(placing)})` : '');
     $('placeHintAim').hidden = !(placing.kind === 'line' || placing.kind === 'cone');
-    $('placeHint').hidden = false;
+    $('placeHint').hidden = dragged;
   }
-  function stopPlacing() {
-    if (!placing) return;
+  function endPlacing() {
     placing = null; preview = null;
     viewport.classList.remove('placing');
     $('tplPlaceBtn').classList.remove('active');
     $('placeHint').hidden = true;
+  }
+  function stopPlacing() {
+    if (!placing) return;
+    endPlacing();
     renderTemplates(); refreshHits();
+  }
+  function hidePreview() {
+    if (!preview) return;
+    preview = null;
+    renderTemplates(); refreshHits();
+  }
+  function dropTemplate(pt) { // it's selected, so you can move, aim or turn it straight away
+    pushHistory();
+    const tp = cleanTemplate({ ...placing, id: uid(), x: pt.x, y: pt.y, priv: S.tplPrivate });
+    S.templates.push(tp);
+    endPlacing();
+    selectTpl(tp.id);
+    refreshHits();
+    return tp;
+  }
+  function placedTip() {
+    if (placedTipShown) return;
+    placedTipShown = true;
+    toast('Selected template: drag to move · white handle aims · Delete removes', 3200);
   }
   function tplPointAt(e) {
     const w = toWorld(e.clientX, e.clientY), c = pxToCells(w.x, w.y);
@@ -2258,10 +2580,47 @@
     preview = { ...placing, id: '__preview', x: pt.x, y: pt.y };
     scheduleFrame(() => { renderTemplates(); refreshHits(); });
   }
+  // A shape can be dragged out of the sidebar: it takes what's set in the form, and lands where you let go.
+  let tplDrag = null; // { kind, btn, pointerId, sx, sy, started }
+  const overMap = (e) => { const el = document.elementFromPoint(e.clientX, e.clientY); return !!el && viewport.contains(el) && !el.closest('.hud'); };
+  function moveTplDrag(e) {
+    const d = tplDrag;
+    if (!d.started) {
+      if (Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < Math.max(5, slopOf(e))) return;
+      d.started = true;
+      if (isTyping(document.activeElement)) document.activeElement.blur();
+      setTplKind(d.kind);
+      startPlacing(true);
+      const icon = tplIcon(d.kind);
+      icon.style.color = onDark(tplColor);
+      lblGhost.replaceChildren(icon, mkEl('span', 'hint', 'Drop it on the map'));
+      lblGhost.classList.remove('ok');
+      document.body.classList.add('lbl-dragging');
+    }
+    if (!placing) return endTplDrag(e, true); // Esc
+    const over = overMap(e), touched = e.pointerType === 'touch';
+    lblGhost.hidden = over; // on the map you see the template itself
+    lblGhost.style.transform = `translate(${e.clientX + (touched ? -20 : 14)}px, ${e.clientY - (touched ? 84 : 10)}px)`;
+    if (over) { tuckPanel(); updatePreview(e); } else hidePreview();
+  }
+  function endTplDrag(e, cancel = false) {
+    const d = tplDrag;
+    if (!d || e.pointerId !== d.pointerId) return;
+    tplDrag = null;
+    try { d.btn.releasePointerCapture(d.pointerId); } catch { /* already released */ }
+    if (!d.started) return; // just a click: the click handler picks the shape
+    lblGhost.hidden = true;
+    document.body.classList.remove('lbl-dragging');
+    if (!placing) return;
+    if (cancel || !overMap(e)) return stopPlacing();
+    dropTemplate(tplPointAt(e));
+    templatesChanged();
+    placedTip();
+  }
   function cleanTemplate(tp) {
     if (!tp || typeof tp !== 'object' || !TPL_KINDS[tp.kind]) return null;
     const pos = (v, d) => { const n = num(v, d); return n > 0 ? Math.min(n, 10000) : d; };
-    return {
+    return markPrivate({
       id: typeof tp.id === 'string' && tp.id !== '__preview' ? tp.id : uid(),
       kind: tp.kind,
       name: String(tp.name || '').slice(0, 40),
@@ -2269,7 +2628,7 @@
       x: num(tp.x, 0), y: num(tp.y, 0),
       angle: mod(num(tp.angle, 0), 360),
       r: pos(tp.r, 20), t: pos(tp.t, 5), l: pos(tp.l, 30), w: pos(tp.w, 5),
-    };
+    }, tp.priv === true);
   }
 
   // ------------------------------------------------------------------ labels: library panel
@@ -2392,17 +2751,18 @@
     }
     toast(fresh.length === 1 ? `${lb.name} → ${fresh[0].name}` : `${lb.name} → ${fresh.length} tokens${where ? ' in ' + where : ''}`);
   }
-  function removeTokenLabel(tokenId, id) {
-    const t = byId(tokenId);
-    if (!t || !t.labels.includes(id)) return;
+  function removeTokenLabel(tokenIds, id) {
+    const ts = tokenIds.map(byId).filter((t) => t && t.labels.includes(id));
+    if (!ts.length) return;
     pushHistory();
-    t.labels = t.labels.filter((x) => x !== id);
+    for (const t of ts) t.labels = t.labels.filter((x) => x !== id);
     labelsChanged();
   }
 
   // ------------------------------------------------------------------ labels: drag from the sidebar
   // Drop targets: a token (on the map, in the list, in the template card), the token card,
   // or an area template (on the map, in the list, its card) = every token inside it.
+  // A token in the group, or the group's card = every token in the group.
   const lblGhost = mkEl('div', 'lbl-ghost');
   lblGhost.hidden = true;
   let lastLblDragEnd = 0;
@@ -2411,13 +2771,18 @@
     if (!el) return null;
     const tok = el.closest('#tokenLayer .token, #bubbleLayer .bubble, #tokenList li[data-id], #tplEdHits .chip');
     const tokId = tok ? tok.dataset.id : selectedId && el.closest('#editor') ? selectedId : null;
-    if (tokId && byId(tokId)) return { ids: [tokId], what: byId(tokId).name };
+    if (tokId && byId(tokId)) return lblTarget(tokId);
+    if (groupOf('tokens').length && el.closest('#groupEditor')) return lblTarget(groupOf('tokens')[0].id);
     const tpl = el.closest('#tplSvg .tpl:not(.preview), #tplList li[data-id]');
     const near = touched && viewport.contains(el) && !el.closest('.hud, .note') && tokenNear(toWorld(x, y)); // a fingertip is blunt
-    if (near) return { ids: [near.dataset.id], what: byId(near.dataset.id).name };
+    if (near) return lblTarget(near.dataset.id);
     const tplId = tpl ? tpl.dataset.id : selectedTplId && el.closest('#tplEditor') ? selectedTplId : null;
     if (tplId && tplById(tplId)) return { ids: hitsFor(tplId).map((t) => t.id), tplId, what: tplTitle(tplById(tplId)) };
     return null;
+  }
+  function lblTarget(id) { // this token, or all that are selected with it
+    const ids = inGroup('tokens', id) ? groupOf('tokens').map((t) => t.id) : [id];
+    return { ids, what: ids.length > 1 ? `${ids.length} selected tokens` : byId(ids[0]).name };
   }
   function markLblTarget(tg) {
     for (const el of document.querySelectorAll('.drop-target')) el.classList.remove('drop-target');
@@ -2458,8 +2823,8 @@
       ok = tg.ids.length > 0;
       hint = ok ? `${tg.ids.length} token${tg.ids.length === 1 ? '' : 's'} in ${tg.what}` : `Nobody in ${tg.what}`;
     } else if (tg) {
-      ok = !byId(tg.ids[0]).labels.includes(d.id);
-      hint = ok ? tg.what : `${tg.what} already has it`;
+      ok = tg.ids.some((id) => !byId(id).labels.includes(d.id));
+      hint = ok ? tg.what : tg.ids.length > 1 ? 'They all have it already' : `${tg.what} already has it`;
     }
     d.hint.textContent = hint;
     lblGhost.classList.toggle('ok', ok);
@@ -2742,11 +3107,12 @@
     const colorBtn = noteBtn('note-btn note-color', 'Note color');
     colorBtn.appendChild(document.createElement('span'));
     const grip = mkEl('span', 'note-grip');
+    const eye = eyeBtn(n, 'This note', 'note-btn note-eye');
     const pin = noteBtn('note-btn note-pin', 'Pin to the screen');
     pin.innerHTML = PIN_SVG;
     const del = noteBtn('note-btn note-del', 'Delete note');
     del.textContent = '×';
-    bar.append(colorBtn, grip, pin, del);
+    bar.append(colorBtn, grip, eye, pin, del);
     const menu = mkEl('div', 'note-colors');
     menu.hidden = true;
     for (const [name, c] of NOTE_COLORS) {
@@ -2774,7 +3140,10 @@
     rs.title = 'Drag to resize';
     el.append(bar, menu, view, ta, rs);
 
-    bar.addEventListener('pointerdown', (e) => { if (!e.target.closest('button')) startNoteDrag(e, id, 'move'); });
+    bar.addEventListener('pointerdown', (e) => {
+      noteDropped = false;
+      if (e.pointerType === 'touch' || !e.target.closest('button')) startNoteDrag(e, id, 'move');
+    });
     rs.addEventListener('pointerdown', (e) => startNoteDrag(e, id, 'resize'));
     for (const h of [bar, rs]) {
       h.addEventListener('pointermove', moveNoteDrag);
@@ -2789,6 +3158,8 @@
     let picking = false; // the color picker reports every shade you pass over: that's one change, not dozens
     pick.addEventListener('input', () => { if (setNoteColor(id, pick.value, picking)) picking = true; });
     pick.addEventListener('change', () => { picking = false; closeNoteMenus(); });
+    for (const type of ['pointerdown', 'mousedown']) eye.addEventListener(type, (e) => e.preventDefault()); // keep typing: leaving the text would show it to players
+    eye.addEventListener('click', () => setPrivate('notes', id));
     pin.addEventListener('click', () => toggleNotePin(id));
     del.addEventListener('click', () => deleteNote(id));
     ta.addEventListener('pointerdown', () => bringNoteToFront(id));
@@ -2824,6 +3195,13 @@
       note.text = ta.value;
       renderNoteList(); changed();
     });
+    el.addEventListener('click', (e) => {
+      if (noteDropped && e.target.closest('.note-bar')) return e.stopPropagation(); // dragged by a button, not pressed
+      // Shift+click selects it, with whatever else is selected
+      if (!e.shiftKey || rp || e.target.closest('button, a, input, textarea')) return;
+      e.stopPropagation();
+      togglePick('notes', id);
+    }, true);
     noteEls.set(id, el);
     return el;
   }
@@ -2833,6 +3211,9 @@
     el.style.setProperty('--paper-2', shade(n.color, dark ? 0.14 : -0.09));
     el.classList.toggle('dark', dark);
     el.classList.toggle('pinned', n.pinned);
+    el.classList.toggle('priv', !!n.priv);
+    el.classList.toggle('selected', !n.pinned && inGroup('notes', n.id));
+    syncEyeBtn(el.querySelector('.note-eye'), n, 'This note');
     el.style.width = n.w + 'px';
     el.style.height = n.h + 'px';
     if (n.pinned) { // keep it inside the window even if the window got smaller
@@ -2885,6 +3266,7 @@
     for (const n of S.notes) {
       const li = document.createElement('li');
       li.dataset.id = n.id;
+      if (!n.pinned && inGroup('notes', n.id)) li.className = 'on';
       const sw = mkEl('span', 'note-sw');
       sw.style.setProperty('--c', n.color);
       const nm = mkEl('span', 'nm');
@@ -2902,7 +3284,7 @@
       del.title = 'Delete note';
       del.setAttribute('aria-label', `Delete note ${first}`);
       del.textContent = '×';
-      li.appendChild(del);
+      li.append(eyeBtn(n, first || 'Empty note'), del);
       list.appendChild(li);
     }
   }
@@ -2921,6 +3303,7 @@
     const el = noteEls.get(id);
     const ta = el && el.querySelector('.note-text');
     if (!ta || rp) return;
+    dropGroup(); // you're busy with this one now
     el.classList.add('editing');
     const pos = at == null ? ta.value.length : clamp(at, 0, ta.value.length);
     ta.setSelectionRange(pos, pos);
@@ -2966,6 +3349,7 @@
     }
     const c = pxToCells(tl.x, tl.y);
     const n = { id: uid(), text: '', color: noteColor, x: c.x, y: c.y, w, h, pinned: false };
+    markPrivate(n, S.newPrivate);
     // don't stack a new note exactly on top of another one
     const step = (24 * sc) / z / S.grid.size;
     for (let k = 0; k < 20 && S.notes.some((m) => !m.pinned && Math.abs(m.x - n.x) < step / 2 && Math.abs(m.y - n.y) < step / 2); k++) {
@@ -3024,30 +3408,48 @@
   }
 
   // move (by the top strip) or resize (by the corner)
+  let noteDropped = false; // the last press on a note's strip was a drag, or a hold
   function startNoteDrag(e, id, kind) {
     if (e.button !== 0 || placing || calibrating || noteDrag || rp) return;
     const n = noteById(id);
-    if (!n) return;
-    e.preventDefault();
-    closeNoteMenus();
-    bringNoteToFront(id);
-    const handle = e.currentTarget;
+    if (!n || (kind === 'move' && e.shiftKey)) return; // Shift+click selects it
+    const handle = e.currentTarget, pointerId = e.pointerId;
+    const grab = () => {
+      closeNoteMenus();
+      bringNoteToFront(id);
+      try { handle.setPointerCapture(pointerId); } catch { /* pointer already gone */ }
+    };
+    // Under a finger the buttons of a small note leave no strip to drag it by, so it can be dragged by those as well.
+    // Until it moves, or is held, that's still a tap on the button.
+    const onBtn = kind === 'move' && !!e.target.closest('button');
+    if (!onBtn) { e.preventDefault(); grab(); }
     noteDrag = {
-      kind, id, handle, el: noteEls.get(id), pointerId: e.pointerId, sx: e.clientX, sy: e.clientY,
-      x: n.x, y: n.y, before: snapshot(), moved: false, slop: slopOf(e),
+      kind, id, handle, grab: onBtn ? grab : null, el: noteEls.get(id), pointerId: e.pointerId, sx: e.clientX, sy: e.clientY,
+      cx: e.clientX, cy: e.clientY, x: n.x, y: n.y, before: snapshot(), moved: false, slop: slopOf(e),
+      from: kind === 'move' && !n.pinned && inGroup('notes', id) ? groupFrom() : null, // the whole group comes along
       // a pinned note is never drawn bigger than the window, so resize from the size you see
       w: n.pinned ? Math.min(n.w, viewport.clientWidth) : n.w, h: n.pinned ? Math.min(n.h, viewport.clientHeight) : n.h,
     };
-    try { handle.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+    const d = noteDrag;
+    if (kind === 'move' && e.pointerType !== 'mouse') whenHeld(d, () => noteDrag === d, d.grab);
   }
   function moveNoteDrag(e) {
     const d = noteDrag;
     if (!d || e.pointerId !== d.pointerId) return;
     const dx = e.clientX - d.sx, dy = e.clientY - d.sy;
     if (!d.moved && Math.hypot(dx, dy) < d.slop) return;
-    if (!d.moved) { d.moved = true; d.el.classList.add('dragging'); }
+    if (!d.moved) {
+      d.moved = true;
+      if (d.grab) { d.grab(); d.before = snapshot(); }
+      d.el.classList.add('dragging');
+    }
     const n = noteById(d.id);
     if (!n) return;
+    if (d.from) {
+      const k = S.view.z * S.grid.size;
+      moveGroup(d.from, groupStep(dx / k, dy / k, e.altKey || e.shiftKey));
+      return scheduleFrame(() => drawGroup(true));
+    }
     if (d.kind === 'move') {
       const k = n.pinned ? 1 : S.view.z * S.grid.size;
       n.x = d.x + dx / k;
@@ -3064,6 +3466,11 @@
     if (!d) return;
     noteDrag = null;
     d.el.classList.remove('dragging');
+    if (d.from) {
+      cancelFrame();
+      moveGroup(d.from, { x: 0, y: 0 }); drawGroup();
+      return recordSoon();
+    }
     const n = noteById(d.id), then = JSON.parse(d.before).notes.find((m) => m.id === d.id);
     if (n && then) syncNoteEl(d.el, Object.assign(n, then));
     recordSoon();
@@ -3075,16 +3482,22 @@
     noteDrag = null;
     try { d.handle.releasePointerCapture(d.pointerId); } catch { /* already released */ }
     d.el.classList.remove('dragging');
+    noteDropped = d.moved || !!d.held;
     const n = noteById(d.id);
     if (!n) return;
-    if (d.moved) {
+    if (d.from && d.moved) {
+      cancelFrame(); drawGroup();
+      if (groupMoved(d.from)) { pushHistory(d.before); changed(); }
+    } else if (d.moved) {
       if (n.pinned) { // store where it actually ended up (kept on screen)
         n.x = clamp(Math.round(n.x), 0, Math.max(0, viewport.clientWidth - n.w));
         n.y = clamp(Math.round(n.y), 0, Math.max(0, viewport.clientHeight - 30));
       }
       pushHistory(d.before);
       changed();
-    } else if (d.kind === 'move' && e.type === 'pointerup') {
+    } else if (d.held) {
+      togglePick('notes', d.id);
+    } else if (d.kind === 'move' && e.type === 'pointerup' && !d.grab) {
       focusNote(d.id); // a plain click on the strip: start typing
     }
   }
@@ -3190,6 +3603,7 @@
       if (txt.textContent !== s) txt.textContent = s;
     }
     el.classList.toggle('thought', kind === 'thought');
+    el.classList.toggle('priv', !!t.priv);
     el.classList.toggle('is-empty', !txt.textContent.trim());
     txt.contentEditable = rp ? 'false' : PLAIN_EDIT;
     txt.dataset.ph = kind === 'thought' ? `What is ${t.name} thinking?` : `What does ${t.name} say?`;
@@ -3378,16 +3792,18 @@
   function roll(...list) { // one or several at once; each gets its own result
     if (rp) return;
     const fresh = [];
-    for (const { n, sides, mod, name, color } of list) {
+    for (const { n, sides, mod, name, color, secret } of list) {
       const r = { n, sides, mod, dice: Array.from({ length: n }, () => rollDie(sides)) };
       if (name) r.name = name;
       if (color) r.color = color;
+      if (secret || S.secretRolls) r.secret = true;
       rolls.unshift(r);
       fresh.push(r);
-      recordRoll(r);
+      if (!r.secret) recordRoll(r);
     }
     rolls.length = Math.min(rolls.length, ROLLS_KEPT);
     showResults(fresh);
+    pvRolls(fresh);
   }
   function tint(el, color) { // shows a saved roll's colour
     el.classList.toggle('tinted', !!color);
@@ -3402,6 +3818,12 @@
       const cls = r.dice[0] === 20 ? 'best' : 'worst';
       total.classList.add(cls);
       what.append(' ', mkEl('span', `dr-flair ${cls}`, flair));
+    }
+    if (r.secret) {
+      const tag = mkEl('span', 'dr-secret');
+      tag.title = 'Secret: players can’t see this roll, and it isn’t recorded';
+      tag.innerHTML = EYE_OFF_SVG + 'Secret';
+      what.append(' ', tag);
     }
     const row = mkEl('div', 'dr-dice');
     for (const v of r.dice) row.append(mkEl('span', v === r.sides ? 'best' : v === 1 ? 'worst' : '', String(v)));
@@ -3731,6 +4153,12 @@
     $('srDelete').addEventListener('click', () => deleteSavedRoll(editingRoll));
     $('diceReset').addEventListener('click', () => { $('diceN').value = 1; $('diceMod').value = 0; syncDiceButtons(); });
     $('diceClear').addEventListener('click', clearResults);
+    $('diceSecret').insertAdjacentHTML('afterbegin', EYE_OFF_SVG);
+    $('diceSecret').addEventListener('click', () => {
+      S.secretRolls = !S.secretRolls;
+      changed();
+      toast(S.secretRolls ? 'Rolls are secret now: only you see the results' : 'Players can see your rolls again');
+    });
     $('diceHudBtn').addEventListener('click', () => toggleDice());
     $('diceClose').addEventListener('click', () => toggleDice(false));
     // opened, or squeezed by the form: keep showing the latest results
@@ -3752,6 +4180,7 @@
     delete o.gridType; // already in the grid settings
     delete o.savedRolls; delete o.rollGroups; // yours, not part of the encounter: only what you roll is recorded
     for (const t of o.tokens) delete t.rolls;
+    for (const k of PRIVATE_KINDS) o[k] = o[k].filter((x) => !x.priv);
     o.grid = { ...S.grid };
     o.hitRule = S.hitRule;
     o.map = S.map ? S.map.id : null;
@@ -3831,16 +4260,23 @@
     const g = tplGeom(tp), bb = tplBBox(g);
     return tokens.filter((t) => tokenInTpl(t.x, t.y, t.size, g, bb)).map((t) => t.name);
   }
-  function describeStep(a, b, d) {
+  // hid: what was private at the last move, and what is now. Those didn't come or go, they were shown or hidden.
+  const privateIds = () => new Set(PRIVATE_KINDS.flatMap((k) => S[k].filter((o) => o.priv).map((o) => o.id)));
+  function describeStep(a, b, d, hid = { before: new Set(), now: new Set() }) {
     const out = [];
+    const split = (list, ids, id) => [list.filter((o) => !ids.has(id(o))), list.filter((o) => ids.has(id(o)))];
+    const came = (list) => split(list || [], hid.before, (o) => o.id), went = (list) => split(list || [], hid.now, (id) => id);
     const lblName = (id) => ((b.labels.find((l) => l.id === id) || a.labels.find((l) => l.id === id) || {}).name || 'a label');
     const reshaped = gridTypeOf(a.grid) !== gridTypeOf(b.grid); // squares <-> hexes: every token shifts a little
     const q = (n) => { const t = snip(noteTitle(n && n.text)); return t ? `“${t}”` : '(empty)'; };
     if (d.tokens) {
       const c = d.tokens;
       const was = new Map(a.tokens.map((t) => [t.id, t])), now = new Map(b.tokens.map((t) => [t.id, t]));
-      if (c.add) out.push(`Added ${nameList(c.add.map((t) => t.name))}`);
-      if (c.del) out.push(`Removed ${nameList(c.del.map((id) => was.get(id).name))}`);
+      const [added, shown] = came(c.add), [removed, hidden] = went(c.del);
+      if (added.length) out.push(`Added ${nameList(added.map((t) => t.name))}`);
+      if (shown.length) out.push(`Revealed ${nameList(shown.map((t) => t.name))}`);
+      if (removed.length) out.push(`Removed ${nameList(removed.map((id) => was.get(id).name))}`);
+      if (hidden.length) out.push(`${nameList(hidden.map((id) => was.get(id).name))} went out of sight`);
       const gained = new Map(), lost = new Map(), hushed = [];
       const push = (m, k, v) => (m.get(k) || m.set(k, []).get(k)).push(v);
       for (const p of c.set || []) {
@@ -3869,8 +4305,8 @@
       const c = d.templates;
       const was = new Map(a.templates.map((t) => [t.id, t]));
       const catches = (tp) => { const n = tplCatches(tp, b.tokens); return n.length ? ` — catches ${nameList(n, 6)}` : ' — nobody caught'; };
-      for (const tp of c.add || []) out.push(`${tplTitle(tp)} placed${catches(tp)}`);
-      for (const id of c.del || []) out.push(`${tplTitle(was.get(id))} removed`);
+      for (const tp of c.add || []) out.push(`${tplTitle(tp)} ${hid.before.has(tp.id) ? 'revealed' : 'placed'}${catches(tp)}`);
+      for (const id of c.del || []) out.push(`${tplTitle(was.get(id))} ${hid.now.has(id) ? 'went out of sight' : 'removed'}`);
       for (const p of c.set || []) {
         const tp = b.templates.find((t) => t.id === p.id);
         if ('name' in p) out.push(`${tplTitle(was.get(p.id))} renamed to ${tplTitle(tp)}`);
@@ -3885,8 +4321,8 @@
     if (d.notes) {
       const c = d.notes;
       const was = new Map(a.notes.map((n) => [n.id, n]));
-      for (const n of c.add || []) out.push(`Note added: ${q(n)}`);
-      for (const id of c.del || []) out.push(`Note removed: ${q(was.get(id))}`);
+      for (const n of c.add || []) out.push(`Note ${hid.before.has(n.id) ? 'revealed' : 'added'}: ${q(n)}`);
+      for (const id of c.del || []) out.push(`Note ${hid.now.has(id) ? 'hidden' : 'removed'}: ${q(was.get(id))}`);
       for (const p of c.set || []) {
         const n = b.notes.find((x) => x.id === p.id);
         if ('text' in p) out.push(`Note edited: ${q(n)}`);
@@ -3914,7 +4350,8 @@
   }
 
   // ---- recording
-  function recordSoon() {
+  function recordSoon() { // (the Player View waits for the same moments)
+    pvSoon();
     if (rec && !recTimer) recTimer = setTimeout(() => recordCommit(), 0);
   }
   function keepRecImages(tokens) {
@@ -3953,11 +4390,12 @@
     }
     rec.undos = 0;
     const prev = rec.states[rec.states.length - 1];
-    const d = diffState(prev, cur);
+    const d = diffState(prev, cur), hid = { before: rec.hid || new Set(), now: privateIds() };
+    rec.hid = hid.now;
     if (d) {
       if (cur.map && !rec.maps[cur.map] && S.map) rec.maps[cur.map] = { name: S.map.name, blob: S.map.blob };
       keepRecImages(cur.tokens);
-      rec.steps.push({ desc: describeStep(prev, cur, d), d });
+      rec.steps.push({ desc: describeStep(prev, cur, d, hid), d });
       rec.states.push(cur);
     }
     if (d || taken) {
@@ -3973,16 +4411,21 @@
     renderRecUI(); saveRecSoon();
   }
   function recRecord(r, active) {
-    return { active, title: r.title, name: r.name, startedAt: r.startedAt, endedAt: r.endedAt || null, start: r.states[0], steps: r.steps, images: r.images, maps: r.maps };
+    return { active, title: r.title, name: r.name, startedAt: r.startedAt, endedAt: r.endedAt || null, start: r.states[0], steps: r.steps };
   }
   function saveRecSoon() { clearTimeout(recSaveTimer); recSaveTimer = setTimeout(() => saveRecNow(), 400); }
-  async function saveRecNow() { // keeps a recording safe across reloads
+  // Its maps and pictures can be many MB, and its moves are saved after every one of them. So those are stored apart,
+  // and only written when there's a new one, in the same write as the move it came with.
+  const picCount = (r) => Object.keys(r.maps).length + Object.keys(r.images).length; // (they're only ever added)
+  async function saveRecNow(leaving = false) { // keeps a recording safe across reloads
     clearTimeout(recSaveTimer);
     if (!storageOk || !worthSaving()) return;
-    const r = rec || lastRec, entry = { [saveKeys()[2]]: r ? recRecord(r, !!rec) : null };
+    const r = rec || lastRec, [, , moves, recPics] = saveKeys(), n = r ? picCount(r) : 0;
+    const entry = { [moves]: r ? recRecord(r, !!rec) : null }, pics = { [recPics]: r ? { maps: r.maps, images: r.images } : null };
+    const fresh = !r || r.stored !== n, ifGone = fresh ? {} : pics;
+    if (fresh) Object.assign(entry, pics);
     // the scene goes in the same write, so after a reload the two always agree
-    if (!rp) return saveState(entry);
-    try { await idb.setMany(entry); } catch (err) { storageFailed(err); }
+    if ((await (rp ? store(entry, ifGone, leaving) : saveState(entry, leaving, ifGone))) && r) r.stored = n;
   }
   function startRecording() {
     if (rec || rp) return;
@@ -3991,7 +4434,7 @@
     const title = S.map ? S.map.name.replace(/\.[^.]+$/, '') : 'Encounter';
     rec = {
       title, name: `${title} · ${now.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`,
-      startedAt: now.toISOString(), states: [st], steps: [], images: {}, maps: {}, undos: 0, key: recKey(),
+      startedAt: now.toISOString(), states: [st], steps: [], images: {}, maps: {}, undos: 0, key: recKey(), hid: privateIds(),
     };
     if (st.map) rec.maps[st.map] = { name: S.map.name, blob: S.map.blob };
     keepRecImages(st.tokens);
@@ -4078,11 +4521,14 @@
       $('recLastInfo').textContent = `${n} move${n === 1 ? '' : 's'} · ${new Date(lastRec.startedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`;
     }
   }
-  function loadRecording(r) { // resume after a reload
+  function loadRecording(r, pics) { // resume after a reload
     if (r && r.start && Array.isArray(r.steps)) {
+      const old = r.maps || r.images; // up to 1.7 they were saved with the moves: they move out at the next save
+      const { maps = {}, images = {} } = (old ? r : pics) || {};
       const states = [r.start];
       for (const s of r.steps) states.push(applyDiff(states[states.length - 1], s.d));
-      const obj = { title: r.title, name: r.name, startedAt: r.startedAt, endedAt: r.endedAt, states, steps: r.steps, images: r.images || {}, maps: r.maps || {}, undos: 0, key: '' };
+      const obj = { title: r.title, name: r.name, startedAt: r.startedAt, endedAt: r.endedAt, states, steps: r.steps, images, maps, undos: 0, key: '', hid: privateIds() };
+      if (!old && pics) obj.stored = picCount(obj);
       if (r.active) {
         rec = obj;
         toast(`Still recording (${obj.steps.length} move${obj.steps.length === 1 ? '' : 's'} so far)`, 3500);
@@ -4203,7 +4649,7 @@
     const keep = new Set();
     for (const t of S.tokens) {
       keep.add(t.id);
-      const sig = JSON.stringify([t.name, t.color, t.size, t.img, tokenLbls(t).map((l) => l.name + l.color)]);
+      const sig = JSON.stringify([S.grid.size, t.name, t.color, t.size, t.img, tokenLbls(t).map((l) => l.name + l.color)]);
       const old = have.get(t.id);
       if (old && old.dataset.sig === sig) { positionTokenEl(old, t); continue; }
       const el = buildTokenEl(t);
@@ -4314,6 +4760,7 @@
     tokenLayer.replaceChildren();
     syncGridInputs(); updateUnits(); renderGrid(); renderMapInfo();
     renderBoard(); renderNotes(); renderNoteList();
+    pvSoon();
     toast('Back to your own map');
   }
 
@@ -4345,7 +4792,7 @@
   }
 
   function onPointerDown(e) {
-    if (drag || e.target.closest('.hud')) return;
+    if (drag || tplDrag || e.target.closest('.hud')) return;
     tuckPanel();
     if (e.target.closest('.note, .bubble') && !placing && !calibrating && !rp) return; // notes and bubbles handle their own pointer events
     const ae = document.activeElement;
@@ -4359,21 +4806,13 @@
     press(e, w, tokEl, handleEl, tplEl);
   }
   function press(e, w, tokEl, handleEl, tplEl) {
-    const was = { tok: selectedId, tpl: selectedTplId }, undoSteps = undoStack.length; // to go back to if it's called off
+    const was = selection(), undoSteps = undoStack.length; // to go back to if it's called off
+    const what = tokEl ? 'tokens' : tplEl ? 'templates' : null, id = what && (tokEl || tplEl).dataset.id;
 
     if (placing && e.button === 0 && !spaceDown) {
       // drop the template; cones and lines keep the button held to aim
-      const pt = tplPointAt(e);
-      pushHistory();
-      const tp = cleanTemplate({ ...placing, id: uid(), x: pt.x, y: pt.y });
-      S.templates.push(tp);
+      const tp = dropTemplate(tplPointAt(e));
       const aim = tp.kind === 'line' || tp.kind === 'cone';
-      placing = null; preview = null;
-      viewport.classList.remove('placing');
-      $('tplPlaceBtn').classList.remove('active');
-      $('placeHint').hidden = true;
-      selectTpl(tp.id);
-      refreshHits();
       drag = aim
         ? { kind: 'tpl-rotate', id: tp.id, placed: true, moved: false }
         : { kind: 'tpl-move', id: tp.id, startX: tp.x, startY: tp.y, px: w.x, py: w.y, placed: true, moved: false };
@@ -4384,20 +4823,30 @@
       drag = { kind: 'calibrate', sx: w.x, sy: w.y, ex: w.x, ey: w.y };
       updateCalibRect();
     } else if (e.button === 2) {
-      if (tokEl) select(tokEl.dataset.id);
-      else if (tplEl) selectTpl(tplEl.dataset.id);
+      if (what && inGroup(what, id)) return;
+      if (tokEl) select(id);
+      else if (tplEl) selectTpl(id);
       return;
     } else if (handleEl && e.button === 0 && !spaceDown) {
       drag = { kind: 'tpl-rotate', id: handleEl.dataset.id, before: snapshot(), moved: false };
+    } else if (what && e.button === 0 && !spaceDown && inGroup(what, id)) {
+      if (tokEl) bringToFront(id);
+      const o = S[what].find((x) => x.id === id);
+      if (!o) return;
+      drag = { kind: 'group', what, id, from: groupFrom(), startX: o.x, startY: o.y, px: w.x, py: w.y, before: snapshot(), moved: false };
     } else if (tokEl && e.button === 0 && !spaceDown) {
-      const t = byId(tokEl.dataset.id);
+      const t = byId(id);
       if (!t) return;
-      select(t.id);
+      const later = e.shiftKey || !!group; // it may be joining the others: that shows when you move, or let go
+      if (!later) select(t.id);
       bringToFront(t.id);
-      drag = { kind: 'token', id: t.id, el: tokEl, startX: t.x, startY: t.y, px: w.x, py: w.y, before: snapshot(), moved: false };
+      drag = { kind: 'token', what, id: t.id, later, el: tokEl, startX: t.x, startY: t.y, px: w.x, py: w.y, before: snapshot(), moved: false };
     } else if (tplEl && e.button === 0 && !spaceDown && tplEl.dataset.id === selectedTplId) {
       const tp = tplById(selectedTplId);
-      drag = { kind: 'tpl-move', id: tp.id, startX: tp.x, startY: tp.y, px: w.x, py: w.y, before: snapshot(), moved: false };
+      drag = { kind: 'tpl-move', what, id: tp.id, startX: tp.x, startY: tp.y, px: w.x, py: w.y, before: snapshot(), moved: false };
+    } else if (e.button === 0 && e.shiftKey && !spaceDown && !rp && S.map) {
+      drag = { kind: 'box', add: true, tpl: tplEl ? id : null, sx: w.x, sy: w.y, ex: w.x, ey: w.y, moved: false };
+      viewport.classList.add('boxing');
     } else if (e.button === 0 || e.button === 1) {
       // Dragging an unselected template pans the map (so big persistent areas don't get
       // nudged by accident); a plain click on it selects it.
@@ -4409,7 +4858,10 @@
     } else {
       return;
     }
-    Object.assign(drag, { pointerId: e.pointerId, was, undoSteps, slop: slopOf(e) });
+    const d = drag, touched = e.pointerType !== 'mouse'; // (or a pen)
+    Object.assign(d, { pointerId: e.pointerId, was, undoSteps, slop: slopOf(e), cx: e.clientX, cy: e.clientY, touched, shift: e.shiftKey });
+    if (d.kind === 'pan' && e.button === 0 && !spaceDown && !rp && S.map) whenHeld(d, () => drag === d, () => startBox(d));
+    else if (d.what && touched) whenHeld(d, () => drag === d);
     try { viewport.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
     e.preventDefault();
   }
@@ -4430,7 +4882,7 @@
       const r = handle.getBoundingClientRect();
       if (Math.hypot(e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2) < REACH) return press(e, w, null, handle, null);
     }
-    const onSelected = tplEl && tplEl.dataset.id === selectedTplId; // you're moving that area
+    const onSelected = tplEl && (tplEl.dataset.id === selectedTplId || inGroup('templates', tplEl.dataset.id)); // you're moving that area
     const tokEl = placing || calibrating || onSelected ? null : tokenNear(w);
     press(e, w, tokEl, null, tokEl ? null : tplEl);
   }
@@ -4439,16 +4891,22 @@
     const d = drag;
     if (!d) return;
     drag = null;
-    viewport.classList.remove('panning');
+    viewport.classList.remove('panning', 'moving');
     cancelFrame();
     if (d.kind === 'calibrate') calibRect.style.display = hexGhost.style.display = 'none';
-    else if (d.kind === 'token') {
+    else if (d.kind === 'box') {
+      hideBox();
+      if (d.moved) reselect(d.was);
+    } else if (d.kind === 'group') {
+      hideGuides();
+      moveGroup(d.from, { x: 0, y: 0 }); drawGroup();
+    } else if (d.kind === 'token') {
       const t = byId(d.id);
       d.el.classList.remove('dragging');
       hideGuides();
       if (t) { t.x = d.startX; t.y = d.startY; positionTokenEl(d.el, t); }
       refreshHits();
-      if (selectedId !== d.was.tok) { select(byId(d.was.tok) ? d.was.tok : null); if (d.was.tpl) selectTpl(d.was.tpl); }
+      if (selectedId !== d.was.tok || group !== d.was.group) reselect(d.was);
     } else if (d.placed) { // not where you wanted it: it's waiting to be placed again
       S.templates = S.templates.filter((tp) => tp.id !== d.id);
       undoStack.length = Math.min(undoStack.length, d.undoSteps);
@@ -4523,7 +4981,21 @@
       return;
     }
     if (e.pointerId !== drag.pointerId) return;
-    if (drag.kind === 'tpl-move') {
+    drag.cx = e.clientX; drag.cy = e.clientY;
+    if (drag.kind === 'box') {
+      const d = drag, w = toWorld(e.clientX, e.clientY);
+      if (!d.moved && Math.hypot(w.x - d.sx, w.y - d.sy) * S.view.z < d.slop) return;
+      Object.assign(d, { moved: true, ex: w.x, ey: w.y });
+      scheduleFrame(() => drawBox(d));
+    } else if (drag.kind === 'group') {
+      const d = drag, w = toWorld(e.clientX, e.clientY);
+      if (!d.moved && Math.hypot(w.x - d.px, w.y - d.py) * S.view.z < d.slop) return;
+      const step = groupStep((w.x - d.px) / S.grid.size, (w.y - d.py) / S.grid.size, e.altKey || e.shiftKey);
+      if (d.moved && step.x === d.stepX && step.y === d.stepY) return;
+      Object.assign(d, { moved: true, stepX: step.x, stepY: step.y });
+      moveGroup(d.from, step);
+      scheduleFrame(() => { drawGroup(true); if (d.what === 'tokens') showGuides(byId(d.id), d, true); });
+    } else if (drag.kind === 'tpl-move') {
       const w = toWorld(e.clientX, e.clientY);
       if (!drag.moved && Math.hypot(w.x - drag.px, w.y - drag.py) * S.view.z < drag.slop) return;
       drag.moved = true;
@@ -4543,14 +5015,18 @@
       scheduleFrame(() => { renderTemplates(); refreshHits(); renderTplEditor(); });
     } else if (drag.kind === 'pan') {
       const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
-      if (Math.abs(dx) + Math.abs(dy) > drag.slop) drag.moved = true;
+      if (!drag.moved && Math.abs(dx) + Math.abs(dy) > drag.slop) { drag.moved = true; viewport.classList.add('moving'); }
       S.view.x = drag.vx + dx;
       S.view.y = drag.vy + dy;
       applyView();
     } else if (drag.kind === 'token') {
       const w = toWorld(e.clientX, e.clientY);
       if (!drag.moved && Math.hypot(w.x - drag.px, w.y - drag.py) * S.view.z < drag.slop) return;
-      if (!drag.moved) { drag.moved = true; drag.el.classList.add('dragging'); }
+      if (!drag.moved) {
+        drag.moved = true;
+        if (drag.later) select(drag.id);
+        drag.el.classList.add('dragging');
+      }
       const t = byId(drag.id);
       t.x = drag.startX + (w.x - drag.px) / S.grid.size;
       t.y = drag.startY + (w.y - drag.py) / S.grid.size;
@@ -4570,17 +5046,29 @@
     const d = drag;
     drag = null;
     recordSoon(); // a change made just before this press (e.g. finishing a bubble) waited for it to end
-    viewport.classList.remove('panning');
+    viewport.classList.remove('panning', 'moving');
     try { viewport.releasePointerCapture(e.pointerId); } catch { /* already released */ }
 
     if (d.kind === 'pan') {
       if (d.moved) changed();
       else if (d.tpl) selectTpl(d.tpl);
       else if (d.empty) { select(null); selectTpl(null); }
+    } else if (d.kind === 'box') {
+      cancelFrame(); hideBox();
+      if (d.moved) setGroup(inBox(d));
+      else if (d.tpl && (d.add || d.touched)) togglePick('templates', d.tpl, d.was);
+      else if (d.tpl) selectTpl(d.tpl); // only a slow click
+    } else if (d.what && !d.moved && (d.shift || d.held)) {
+      togglePick(d.what, d.id, d.was);
+    } else if (d.kind === 'group') {
+      hideGuides();
+      if (!d.moved) return d.what === 'tokens' ? select(d.id) : selectTpl(d.id); // a click: just this one
+      cancelFrame(); drawGroup();
+      if (groupMoved(d.from)) { pushHistory(d.before); changed(); }
     } else if (d.kind === 'token') {
       d.el.classList.remove('dragging');
       hideGuides();
-      if (!d.moved) return;
+      if (!d.moved) { if (d.later) select(d.id); return; }
       const t = byId(d.id);
       if (S.grid.snap && !e.altKey && !e.shiftKey) Object.assign(t, snapCells(t.x, t.y, t.size));
       positionTokenEl(d.el, t);
@@ -4597,7 +5085,7 @@
       renderTplList(); renderTplEditor();
       if (d.placed) {
         changed();
-        if (!placedTipShown) { placedTipShown = true; toast('Selected template: drag to move · white handle aims · Delete removes', 3200); }
+        placedTip();
       } else if (d.moved) {
         pushHistory(d.before);
         changed();
@@ -4743,9 +5231,9 @@
   }
 
   function bindUI() {
-    bindMap(); bindGrid(); bindAddTokens(); bindTokenList(); bindLabels(); bindLabelCard(); bindTokenCard();
+    bindMap(); bindGrid(); bindAddTokens(); bindTokenList(); bindLabels(); bindLabelCard(); bindTokenCard(); bindGroupCard();
     bindAreas(); bindAreaCard(); bindNotes(); bindDice(); bindRecording(); bindReplay(); bindScene();
-    bindView(); bindPointer(); bindKeys(); bindDrop(); bindPaste(); bindLeaving();
+    bindView(); bindPointer(); bindKeys(); bindDrop(); bindPaste(); bindLeaving(); bindPlayerView();
   }
   function bindMap() {
     onPick('mapInput', ['loadMapBtn', 'emptyLoadBtn'], handleFile);
@@ -4799,6 +5287,8 @@
       const li = e.target.closest('li[data-id]');
       if (!li) return;
       if (e.target.closest('.del')) return deleteToken(li.dataset.id);
+      if (e.target.closest('.vis-btn')) return setPrivate('tokens', li.dataset.id);
+      if (e.shiftKey) return togglePick('tokens', li.dataset.id);
       const t = byId(li.dataset.id);
       select(t.id);
       centerOn(t); tuckPanel();
@@ -4863,6 +5353,7 @@
   }
   function bindTokenCard() {
     groupEdits(editor);
+    bindVis('edVis', (on) => setPrivate('tokens', selectedId, on));
     edSwatches = buildSwatches($('edSwatches'), (c) => editSelected((t) => { t.color = c; }));
     fillSizeSelect($('edSize'), 1);
     $('edName').addEventListener('input', (e) => editSelected((t) => { t.name = e.target.value.slice(0, 40) || ' '; }));
@@ -4889,7 +5380,7 @@
     });
     $('edLabels').addEventListener('click', (e) => {
       const x = e.target.closest('.x');
-      if (x && selectedId) removeTokenLabel(selectedId, x.dataset.id);
+      if (x && selectedId) removeTokenLabel([selectedId], x.dataset.id);
     });
     $('edAddRoll').addEventListener('change', (e) => {
       const pick = e.target.value;
@@ -4901,10 +5392,10 @@
       if (x && t) setTokenRolls(t, (t.rolls || []).filter((id) => id !== x.dataset.id));
     });
     $('rollMenuList').addEventListener('click', (e) => {
-      const li = e.target.closest('li'), r = li && savedRollById(li.dataset.id);
-      if (r) roll(r);
+      const li = e.target.closest('li'), r = li && savedRollById(li.dataset.id), t = byId(selectedId);
+      if (r) roll({ ...r, secret: !!(t && t.priv) }); // a private token's rolls would give it away
     });
-    new ResizeObserver(() => { placeRollMenu(); coordsSoon(); if (hexesMissing()) renderGrid(); }).observe(viewport);
+    new ResizeObserver(() => { placeRollMenu(); coordsSoon(); if (hexesMissing()) renderGrid(); if (pv) { pvView(); pvSoon(); } }).observe(viewport);
     $('edDup').addEventListener('click', duplicateSelected);
     $('edSay').addEventListener('click', () => openBubble(selectedId, 'speech'));
     $('edThink').addEventListener('click', () => openBubble(selectedId, 'thought'));
@@ -4914,6 +5405,30 @@
     $('edDel').addEventListener('click', () => { if (selectedId) deleteToken(selectedId); });
     $('edClose').addEventListener('click', () => select(null));
   }
+  function bindGroupCard() {
+    bindVis('grVis', setGroupPrivate);
+    $('grKinds').addEventListener('click', (e) => {
+      const x = e.target.closest('.x');
+      if (x && group) setGroup({ ...group, [x.dataset.kind]: new Set() });
+    });
+    $('grAddLabel').addEventListener('change', (e) => {
+      const id = e.target.value;
+      e.target.value = '';
+      if (id) applyLabel(id, groupOf('tokens').map((t) => t.id));
+    });
+    $('grLabels').addEventListener('click', (e) => {
+      const x = e.target.closest('.x');
+      if (x) removeTokenLabel(groupOf('tokens').map((t) => t.id), x.dataset.id);
+    });
+    $('grDel').addEventListener('click', deleteGroup);
+    $('grClose').addEventListener('click', dropGroup);
+    // Shift+click in a list or on a note is for selecting: without this the browser selects the text in between
+    document.addEventListener('mousedown', (e) => {
+      if (!e.shiftKey || !e.target.closest('.token-list, .note') || e.target.closest('button, a, input, textarea')) return;
+      e.preventDefault();
+      if (isTyping(document.activeElement)) document.activeElement.blur();
+    });
+  }
   function bindAreas() {
     const shapes = $('tplShapes');
     for (const [kind, def] of Object.entries(TPL_KINDS)) {
@@ -4921,10 +5436,23 @@
       b.dataset.kind = kind;
       b.setAttribute('role', 'radio');
       b.append(tplIcon(kind), def.label);
+      b.title = 'Drag it onto the map';
       b.addEventListener('click', () => setTplKind(kind));
       shapes.appendChild(b);
     }
+    shapes.addEventListener('pointerdown', (e) => {
+      const btn = e.target.closest('button');
+      if (!btn || e.button !== 0 || tplDrag) return;
+      e.preventDefault(); // no text selection while dragging out of the sidebar
+      tplDrag = { kind: btn.dataset.kind, btn, pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, started: false };
+      try { btn.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+    });
+    shapes.addEventListener('pointermove', (e) => { if (tplDrag && e.pointerId === tplDrag.pointerId) moveTplDrag(e); });
+    shapes.addEventListener('pointerup', (e) => endTplDrag(e));
+    shapes.addEventListener('pointercancel', (e) => endTplDrag(e, true));
+    shapes.addEventListener('lostpointercapture', (e) => endTplDrag(e, true));
     setTplKind(tplKind);
+    $('tplViewable').addEventListener('change', (e) => { S.tplPrivate = !e.target.checked; changed(); });
     const presetSel = $('tplPreset');
     presetSel.replaceChildren(new Option('Choose a spell to place…', ''),
       ...TPL_PRESETS.map((p, i) => new Option(`${p.name} — ${describeTpl({ ...p, r: p.r || 0, t: p.t || 0, l: p.l || 0, w: p.w || 0 }).replace(/ (ft|sq)\b/g, ' ft')}`, String(i))));
@@ -4945,6 +5473,8 @@
       const li = e.target.closest('li[data-id]');
       if (!li) return;
       if (e.target.closest('.del')) return deleteTemplate(li.dataset.id);
+      if (e.target.closest('.vis-btn')) return setPrivate('templates', li.dataset.id);
+      if (e.shiftKey) return togglePick('templates', li.dataset.id);
       selectTpl(li.dataset.id);
       centerOnTpl(tplById(li.dataset.id)); tuckPanel();
     });
@@ -4961,7 +5491,7 @@
       toast('All templates removed (Ctrl+Z brings them back)');
     });
     viewport.addEventListener('pointerleave', () => {
-      if (placing && preview) { preview = null; renderTemplates(); refreshHits(); }
+      if (placing) hidePreview();
     });
   }
   function bindAreaCard() {
@@ -4980,6 +5510,7 @@
       const v = num(e.target.value, NaN);
       if (Number.isFinite(v)) editTpl((tp) => { tp.angle = mod(v, 360); });
     });
+    bindVis('tplEdVis', (on) => setPrivate('templates', selectedTplId, on));
     tplEdSwatches = buildSwatches($('tplEdSwatches'), (c) => editTpl((tp) => { tp.color = c; }));
     $('tplEdHits').addEventListener('click', (e) => {
       const chip = e.target.closest('.chip');
@@ -5020,8 +5551,10 @@
       const li = e.target.closest('li[data-id]');
       if (!li) return;
       if (e.target.closest('.del')) return deleteNote(li.dataset.id);
+      if (e.target.closest('.vis-btn')) return setPrivate('notes', li.dataset.id);
       const n = noteById(li.dataset.id);
       if (!S.showNotes) setShown('showNotes', true);
+      if (e.shiftKey) return togglePick('notes', n.id);
       centerOnNote(n); flashNote(n.id); tuckPanel();
       if (n.text.trim()) noteEls.get(n.id).querySelector('.note-view').focus({ preventScroll: true }); // Enter starts typing
       else focusNote(n.id);
@@ -5034,7 +5567,7 @@
       toast('All notes removed (Ctrl+Z brings them back)');
     });
     // double-click an empty spot on the map: new note there
-    viewport.addEventListener('dblclick', (e) => { if (pointedWith !== 'touch') doubleAt(e.clientX, e.clientY); }); // touch: see tapUp
+    viewport.addEventListener('dblclick', (e) => { if (pointedWith !== 'touch' && !e.shiftKey) doubleAt(e.clientX, e.clientY); }); // touch: see tapUp
     document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.note-colors, .note-color')) closeNoteMenus(); }, true);
     window.addEventListener('resize', renderNotes); // keep pinned notes on screen
     // typing in a note near the edge must never scroll the map container itself
@@ -5051,7 +5584,7 @@
       lastRec = null;
       renderRecUI(); saveRecNow();
     });
-    document.addEventListener('focusout', () => { if (rec) setTimeout(recordSoon, 0); }); // finished typing in a field
+    document.addEventListener('focusout', () => { if (rec || pv) setTimeout(recordSoon, 0); }); // finished typing in a field
   }
   function bindReplay() {
     const rpBtn = (id, fn) => $(id).addEventListener('click', (e) => { e.currentTarget.blur(); fn(); });
@@ -5072,6 +5605,8 @@
   }
   function bindScene() {
     $('exportBtn').addEventListener('click', exportScene);
+    $('newPrivate').addEventListener('change', (e) => { S.newPrivate = S.tplPrivate = e.target.checked; changed(); });
+    $('privateAll').addEventListener('click', showAllPrivate);
     $('newBoardBtn').addEventListener('click', () => newBoard());
     $('continueBtn').addEventListener('click', () => { if (past.length) continueBoard(past[0].id); });
     $('pastOlder').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) continueBoard(b.dataset.id); });
@@ -5160,9 +5695,15 @@
     });
   }
   function bindLeaving() { // flush autosave (and any recording) when leaving
-    const flush = () => { if (rec) { recordCommit(true); saveRecNow(); } else saveState(); };
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
-    window.addEventListener('pagehide', flush);
+    const flush = (leaving) => {
+      if (rec) recordCommit(true);
+      // a recording can have a new map or picture in it, often too much to write in time. The board alone does make
+      // it, and after a reload the recording catches up with the board (see loadRecording).
+      if (leaving || !rec) saveState({}, leaving);
+      if (rec) saveRecNow(leaving);
+    };
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(false); });
+    window.addEventListener('pagehide', () => flush(true));
   }
 
   function onKeyDown(e) {
@@ -5186,6 +5727,11 @@
       }
     }
     const k = e.key, mod = e.ctrlKey || e.metaKey;
+    if ((drag && (drag.kind === 'box' || drag.kind === 'group')) || (noteDrag && noteDrag.from)) { // busy with several things at once
+      if (k === 'Escape') { cancelDrag(); cancelNoteDrag(); }
+      if (k === 'Escape' || k === 'Tab' || mod) e.preventDefault();
+      return;
+    }
     if (k === ' ') {
       if (!e.repeat) { spaceDown = true; viewport.classList.add('space'); }
       e.preventDefault();
@@ -5195,7 +5741,7 @@
       const lk = k.toLowerCase();
       if (lk === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
       else if (lk === 'y') { e.preventDefault(); redo(); }
-      else if (lk === 'd') { e.preventDefault(); if (selectedTplId) duplicateTemplate(); else duplicateSelected(); }
+      else if (lk === 'd') { e.preventDefault(); if (group) toast('Duplicate works on one token or template at a time'); else if (selectedTplId) duplicateTemplate(); else duplicateSelected(); }
       return;
     }
     if (e.altKey) return;
@@ -5203,12 +5749,13 @@
     if (arrows[k]) {
       e.preventDefault();
       const [dx, dy] = arrows[k];
-      if (!nudgeTemplate(dx, dy) && !nudgeSelected(dx, dy)) { S.view.x -= dx * 80; S.view.y -= dy * 80; applyView(); changed(); }
+      if (!nudgeGroup(dx, dy) && !nudgeTemplate(dx, dy) && !nudgeSelected(dx, dy)) { S.view.x -= dx * 80; S.view.y -= dy * 80; applyView(); changed(); }
       return;
     }
     switch (k) {
       case 'Delete': case 'Backspace':
-        if (selectedTplId) { e.preventDefault(); deleteTemplate(selectedTplId); }
+        if (group) { e.preventDefault(); deleteGroup(); }
+        else if (selectedTplId) { e.preventDefault(); deleteTemplate(selectedTplId); }
         else if (selectedId) { e.preventDefault(); deleteToken(selectedId); }
         break;
       case 'Enter':
@@ -5217,7 +5764,7 @@
       case 'Escape':
         if (placing) stopPlacing();
         else if (calibrating) stopCalibrate();
-        else if (selectedId || selectedTplId || selectedLblId) { select(null); selectTpl(null); if (selectedLblId) selectLabel(null); }
+        else if (group || selectedId || selectedTplId || selectedLblId) { select(null); selectTpl(null); if (selectedLblId) selectLabel(null); }
         else toggleDice(false);
         break;
       case 'l': case 'L':
@@ -5229,6 +5776,10 @@
       case 'r': case 'R':
         rotateTemplate(e.shiftKey ? -15 : 15);
         break;
+      case 'v': case 'V':
+        if (group) setGroupPrivate(); else if (selectedTplId) setPrivate('templates', selectedTplId); else if (selectedId) setPrivate('tokens', selectedId);
+        break;
+      case 'k': case 'K': setPvLock(!(pv && pv.lock)); break;
       case 'd': case 'D': toggleDice(); break;
       case 'f': case 'F': fitMap(); break;
       case 'g': case 'G':
@@ -5250,6 +5801,256 @@
     }
   }
 
+  // ------------------------------------------------------------------ Player View
+  // A second window with only what's viewable, to share or put on another screen. It's this same page with #players
+  // in its address, and it only draws what the board's window (the host) tells it:
+  //   board: what's on the map, with the picture of the map when that changed, and the tokens' pictures it lacks
+  //   view:  the part of the map to show, or the spot it's locked on
+  //   rolls: dice results, except secret ones
+  // Private things are left out before anything is sent. The window says it's there once a second, so it finds the
+  // board again after either of them is refreshed.
+  const ORIGIN = /^http/.test(location.protocol) ? location.origin : '*'; // a page opened from a file has no origin to check
+  const fromUs = (e) => e.data && e.data.app === APP_ID && (ORIGIN === '*' || e.origin === ORIGIN);
+  const tell = (win, kind, more) => win.postMessage({ app: APP_ID, kind, ...more }, ORIGIN);
+  const cleanSpot = (v) => { // a part of the map: its middle and its size, in pixels of the map
+    const ok = v && typeof v === 'object' && ['cx', 'cy', 'w', 'h'].every((k) => Number.isFinite(v[k])) && v.w > 0 && v.h > 0;
+    return ok ? { cx: v.cx, cy: v.cy, w: v.w, h: v.h } : null;
+  };
+
+  // ---- in the host's window. pv: { win, ready, w, h: its size, lock: the spot it's locked on, or null,
+  //      sent, map, images: what it has already, timer, watch }
+  const mapIdOf = (b) => (b.map ? b.map.id : null);
+  const pvSource = () => (rp ? rp.stash : S); // while you watch a replay, players keep seeing your own board
+  function pvData() {
+    const b = pvSource(), viewable = (list) => list.filter((o) => !o.priv);
+    const tokens = viewable(b.tokens).map((t) => ({ ...t, rolls: [], labels: S.showLabels ? t.labels : [] }));
+    const used = new Set(tokens.flatMap((t) => t.labels));
+    return {
+      map: mapIdOf(b), grid: b.grid, hitRule: b.hitRule, tokens, templates: viewable(b.templates), notes: S.showNotes ? viewable(b.notes) : [],
+      labels: b.labels.filter((l) => used.has(l.id)), showNames: S.showNames, showLabels: S.showLabels, showNotes: S.showNotes, coords: S.coords,
+      w: viewport.clientWidth, h: viewport.clientHeight,
+    };
+  }
+  function pvSpot() { // the part of the map you see
+    const { x, y, z } = pvSource().view, w = viewport.clientWidth, h = viewport.clientHeight;
+    return { cx: (w / 2 - x) / z, cy: (h / 2 - y) / z, w: w / z, h: h / z };
+  }
+  // Nothing half done is shown: not a token you're still dragging, nor a note you're still typing.
+  const pvBusy = () => !!((drag && drag.kind !== 'pan') || noteDrag || lblDrag || (document.hasFocus() && document.activeElement.classList.contains('note-text')));
+  function pvSoon() {
+    if (!pv || rp) return;
+    const ae = document.activeElement, typing = isTyping(ae) && /^(text|number)$/.test(ae.type); // half a name, or half a number
+    clearTimeout(pv.timer);
+    pv.timer = setTimeout(pvFlush, typing ? 600 : 0);
+  }
+  function pvFlush(now = false) {
+    clearTimeout(pv.timer);
+    if (!pv.ready || rp) return;
+    if (now === true || !pvBusy()) pvBoard();
+    if (mapIdOf(S) === pv.map) pvView();
+  }
+  function pvBoard() {
+    const board = pvData(), key = JSON.stringify(board), m = pvSource().map;
+    if (key === pv.sent) return;
+    pv.sent = key;
+    const more = { board, images: {} };
+    for (const { img } of board.tokens) if (img && S.images[img] && !pv.images.has(img)) { pv.images.add(img); more.images[img] = S.images[img]; }
+    if (board.map !== pv.map) {
+      pv.map = board.map;
+      more.map = m && { id: m.id, blob: m.blob };
+      const l = pv.lock;
+      if (l && !(m && m.width === l.mapW && m.height === l.mapH)) { // another map: that spot isn't there any more
+        pv.lock = null;
+        syncPlayerView();
+        toast('Another map: the Player View follows you again', 3000);
+      }
+    }
+    tell(pv.win, 'board', more);
+  }
+  function pvView(glide = false) {
+    if (!pv.ready || rp || pv.lock) return;
+    if (mapIdOf(S) !== pv.map) pvSoon(); // the map goes first
+    else tell(pv.win, 'view', { spot: pvSpot(), glide });
+  }
+  function pvRolls(fresh) {
+    const list = fresh.filter((r) => !r.secret);
+    if (pv && pv.ready && list.length) tell(pv.win, 'rolls', { rolls: list });
+  }
+  function setPvLock(on) {
+    if (!pv || !pv.ready) { syncPlayerView(); return toast('Spawn the Player View first'); }
+    if (rp) return;
+    if (on) {
+      const m = S.map;
+      pv.lock = { ...pvSpot(), mapW: m ? m.width : 0, mapH: m ? m.height : 0 };
+      tell(pv.win, 'view', { spot: pv.lock, lock: true });
+    } else {
+      pv.lock = null;
+      pvView(true);
+    }
+    syncPlayerView();
+    toast(on ? 'Player View locked on this spot. You can look elsewhere.' : 'Player View follows you again');
+  }
+  function openPlayerView() {
+    if (pv && !pv.win.closed) return pv.win.focus();
+    const w = Math.min(1280, Math.round(screen.availWidth * 0.9)), h = Math.min(720, Math.round(screen.availHeight * 0.8));
+    const win = window.open(`${location.href.split('#')[0]}#players`, `players-${uid()}`, `popup,width=${w},height=${h}`);
+    if (!win) return toast('Your browser blocked the window. Allow pop-ups for this page, then try again.', 6000, true);
+    adoptPlayerView(win);
+  }
+  function adoptPlayerView(win) {
+    if (pv) clearInterval(pv.watch);
+    pv = { win, ready: false, w: 0, h: 0, lock: null, sent: '', map: undefined, images: new Set(), timer: 0, watch: setInterval(pvGone, 1000) };
+    syncPlayerView();
+  }
+  function pvGone() {
+    if (!pv || !pv.win.closed) return;
+    clearInterval(pv.watch); clearTimeout(pv.timer);
+    pv = null;
+    syncPlayerView();
+  }
+  function fromPlayerView(e) {
+    const d = e.data;
+    if (!fromUs(e) || !e.source || e.source.opener !== window) return;
+    if (d.kind === 'bye') { // closed, or only refreshed: it says so when it's back
+      if (pv && pv.win === e.source) pv.ready = false;
+      setTimeout(pvGone, 250);
+      return;
+    }
+    if (d.kind !== 'here') return;
+    if (!pv || (pv.win !== e.source && pv.win.closed)) { // you refreshed this page: it was open already
+      adoptPlayerView(e.source);
+      const spot = cleanSpot(d.lock), m = pvSource().map;
+      if (spot && m && m.id === d.map) pv.lock = { ...spot, mapW: m.width, mapH: m.height };
+    }
+    if (pv.win !== e.source) return;
+    const size = `${pv.w} ${pv.h}`;
+    pv.w = Math.max(1, num(d.w, 1)); pv.h = Math.max(1, num(d.h, 1));
+    if (!pv.ready || !d.got) { // it has nothing yet, or we don't know what it has
+      pv.ready = true;
+      pv.sent = ''; pv.map = undefined; pv.images.clear();
+      pvBoard();
+      tell(pv.win, 'view', pv.lock ? { spot: pv.lock, lock: true } : { spot: pvSpot() });
+      syncPlayerView();
+    } else if (size !== `${pv.w} ${pv.h}`) syncPlayerView();
+  }
+  function syncPlayerView() {
+    const lock = pv && pv.lock, frame = $('pvFrame');
+    $('pvOpen').textContent = pv ? 'Show Player View' : 'Spawn Player View';
+    $('pvClose').hidden = $('pvHudLock').hidden = $('pvState').hidden = !pv;
+    $('pvState').textContent = lock ? 'Locked: it stays on the outlined spot while you look elsewhere.' : 'It follows what you see.';
+    $('pvLock').disabled = !pv;
+    $('pvLock').checked = !!lock;
+    $('pvHudLock').setAttribute('aria-pressed', String(!!lock));
+    $('pvHudLock').title = lock ? 'Player View is locked on its spot. Click to let it follow you (K)' : 'Lock Player View on this spot (K)';
+    frame.hidden = !lock;
+    if (!lock) return;
+    const z = Math.min(pv.w / lock.w, pv.h / lock.h), w = pv.w / z, h = pv.h / z;
+    Object.assign(frame.style, { left: `${lock.cx - w / 2}px`, top: `${lock.cy - h / 2}px`, width: `${w}px`, height: `${h}px` });
+  }
+  function bindPlayerView() {
+    $('pvOpen').addEventListener('click', openPlayerView);
+    $('pvClose').addEventListener('click', () => { if (pv) pv.win.close(); setTimeout(pvGone, 250); });
+    $('pvLock').addEventListener('change', (e) => setPvLock(e.target.checked));
+    $('pvHudLock').addEventListener('click', () => setPvLock(!(pv && pv.lock)));
+    window.addEventListener('blur', () => { if (pv) setTimeout(pvSoon, 0); }); // you turned to another window: show what you typed so far
+    syncPlayerView();
+  }
+
+  // ---- in the Player View's own window: no controls, nothing read from or written to storage
+  const isPlayerView = document.documentElement.classList.contains('players');
+  function bootPlayerView() {
+    rp = { states: [], steps: [], i: -1 }; // read-only, like a replay
+    document.title = 'Player View · soloabletable';
+    document.body.classList.add('replaying', 'collapsed');
+    try { sessionStorage.removeItem('board'); } catch { /* no storage */ } // a new window starts with a copy of the host's
+    for (const type of ['contextmenu', 'dragover', 'drop']) window.addEventListener(type, (e) => e.preventDefault());
+    viewport.inert = true;
+
+    const host = window.opener;
+    let board = null, spot = null, locked = false, shown = null; // what we were told, and the part of the map that's showing
+    let glide = null, queued = false, loading = false, line = Promise.resolve();
+    const size = () => ({ w: viewport.clientWidth, h: viewport.clientHeight });
+    const gone = () => !host || host.closed;
+    const here = () => {
+      if (!gone()) tell(host, 'here', { ...size(), got: !!board, map: mapIdOf(S), lock: locked ? spot : null });
+      else if (board) toast('The board of this Player View was closed', 0);
+      else $('pvWait').textContent = 'This is the Player View. Open it from your board, with “Spawn Player View”.';
+    };
+    function look() { // all that the host sees, and what's beside it when this window has another shape
+      if (!spot || loading) return;
+      shown = spot;
+      if (glide) {
+        const k = (performance.now() - glide.at) / 700;
+        if (k < 1) {
+          const t = k < 0.5 ? 2 * k * k : 1 - (2 - 2 * k) ** 2 / 2, mix = (a, b) => a + (b - a) * t, a = glide.from;
+          shown = { cx: mix(a.cx, spot.cx), cy: mix(a.cy, spot.cy), w: a.w * (spot.w / a.w) ** t, h: a.h * (spot.h / a.h) ** t };
+          lookSoon();
+        } else glide = null;
+      }
+      const { w, h } = size(), z = Math.min(w / shown.w, h / shown.h);
+      // on whole pixels: between them the browser scales the whole map again at every step, and a big one stutters
+      S.view = { z, x: Math.round(w / 2 - shown.cx * z), y: Math.round(h / 2 - shown.cy * z) };
+      applyView();
+    }
+    function lookSoon() {
+      if (queued) return;
+      queued = true;
+      requestAnimationFrame(() => { queued = false; look(); });
+    }
+    function pinNotes() { // pinned notes keep their place between the edges of the window
+      const { w, h } = size(), along = (v, theirs, ours, own) => clamp(theirs > own ? v / (theirs - own) : 0, 0, 1) * Math.max(0, ours - own);
+      const at = new Map(board.notes.map((n) => [n.id, n]));
+      for (const n of S.notes) if (n.pinned) { const o = at.get(n.id) || n; n.x = along(o.x, board.w, w, n.w); n.y = along(o.y, board.h, h, n.h); }
+      renderNotes();
+    }
+    async function showBoard({ board: b, images, map }) {
+      if (map !== undefined && mapIdOf(S) !== (map && map.id)) {
+        loading = true; // keep looking at the old map until the new one is there
+        try { if (map) await setMap({ id: map.id, blob: map.blob }, { fit: false }); else clearMap(); } catch (err) { console.warn(err); clearMap(); }
+        loading = false;
+        glide = null;
+      }
+      const first = !board;
+      board = { ...b, notes: Array.isArray(b.notes) ? b.notes : [] };
+      S.images = { ...S.images, ...cleanImages(images) };
+      S.labels = cleanLabels(b.labels);
+      loadBoard(b); loadShown(b);
+      look();
+      renderGrid(); renderTemplates();
+      syncReplayTokens(!first);
+      const order = new Map(S.tokens.map((t, i) => [t.id, i])); // who's on top, without moving elements: that would stop them gliding
+      for (const el of tokenLayer.children) el.style.zIndex = order.get(el.dataset.id);
+      renderBubbles(!first);
+      updateHits(null, first);
+      pinNotes();
+    }
+    function showRolls(list) {
+      const box = $('pvRolls');
+      for (const r of (Array.isArray(list) ? list : []).map(cleanRoll).filter(Boolean)) {
+        const card = mkEl('div', 'dice-result new');
+        fillRoll(card, r);
+        box.append(card);
+        setTimeout(() => card.remove(), 12000); // as long as its animation in styles.css
+      }
+      while (box.children.length > 12) box.firstChild.remove();
+    }
+    window.addEventListener('message', (e) => {
+      const d = e.data;
+      if (!fromUs(e) || e.source !== host) return;
+      if (d.kind === 'board' && d.board && typeof d.board === 'object') line = line.then(() => showBoard(d)).catch((err) => console.warn(err));
+      else if (d.kind === 'rolls') showRolls(d.rolls);
+      else if (d.kind === 'view' && cleanSpot(d.spot)) {
+        if (d.glide && shown) glide = { from: shown, at: performance.now() };
+        spot = cleanSpot(d.spot);
+        locked = !!d.lock;
+        lookSoon();
+      }
+    });
+    window.addEventListener('pagehide', () => { if (!gone()) tell(host, 'bye'); });
+    new ResizeObserver(() => { look(); if (board) pinNotes(); here(); }).observe(viewport);
+    setInterval(here, 1000);
+  }
+
   // ------------------------------------------------------------------ boot
   async function boot() {
     bindUI();
@@ -5258,7 +6059,8 @@
     try { id = sessionStorage.getItem('board'); } catch { /* no storage: start empty */ }
     if (id === null || !(await openBoard(id))) { setBoardId(null); drawBoard(); }
     await showPast();
+    window.addEventListener('message', fromPlayerView); // not before the board is there: an open Player View would go blank
   }
 
-  boot();
+  if (isPlayerView) bootPlayerView(); else boot();
 })();

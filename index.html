@@ -6,6 +6,7 @@
   <title>soloabletable</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2317191f'/%3E%3Cpath d='M8 0v32M16 0v32M24 0v32M0 8h32M0 16h32M0 24h32' stroke='%23e2ad55' stroke-opacity='.35'/%3E%3Ccircle cx='16' cy='16' r='6.5' fill='%23e2ad55'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
+  <script>if (location.hash === '#players') document.documentElement.classList.add('players'); // the Player View: see app.js</script>
 </head>
 <body>
 <div id="app">
@@ -46,6 +47,23 @@
             <button id="blankBtn" class="btn small">Create</button>
           </div>
         </details>
+      </section>
+
+      <!-- PLAYER VIEW -->
+      <section class="panel" id="playerPanel">
+        <h2>Player View</h2>
+        <div class="pv-open">
+          <button id="pvOpen" class="btn">Spawn Player View</button>
+          <button id="pvClose" class="btn ghost" hidden>Close</button>
+        </div>
+        <label class="check" title="Keeps the Player View on one spot while you look elsewhere"><input id="pvLock" type="checkbox"> Lock Player View <span class="muted if-mouse">(K)</span></label>
+        <p id="pvState" class="meta" hidden></p>
+        <label class="check"><input id="newPrivate" type="checkbox"> New items start private</label>
+        <div id="privateBox" class="private-box" hidden>
+          <span class="meta">Private now: <b id="privateNow"></b></span>
+          <button id="privateAll" class="btn small ghost">Make all viewable</button>
+        </div>
+        <p class="meta">A second window with only what’s viewable, to share on Discord or put on another screen. Keep it in sight: browsers stop drawing a window that’s completely covered.</p>
       </section>
 
       <!-- GRID -->
@@ -122,8 +140,9 @@
         </div>
         <label class="field">Label<input id="tplName" type="text" maxlength="40" placeholder="Optional, e.g. Fireball" autocomplete="off"></label>
         <div class="field">Color<div id="tplSwatches" class="swatches"></div></div>
+        <label class="check" title="Off: it starts private, so only you see it until you make it viewable"><input id="tplViewable" type="checkbox" checked> Players can see it</label>
         <button id="tplPlaceBtn" class="btn primary wide" title="Shortcut: T">Place on map</button>
-        <p class="meta"><span class="if-mouse">Click</span><span class="if-finger">Tap</span> the map to drop it. Cones and lines: press where they start, then drag to aim.</p>
+        <p class="meta">Drag a shape <span class="if-finger">sideways out of this panel,</span> onto the map. Or use <b>Place on map</b>, then <span class="if-mouse">click</span><span class="if-finger">tap</span> where it goes: for cones and lines, press where they start and drag to aim.</p>
         <ul id="tplList" class="token-list tpl-list" hidden></ul>
         <label class="field">A token is hit when the area covers
           <select id="hitRule">
@@ -169,6 +188,7 @@
         </h2>
         <input id="tokenFind" type="search" placeholder="Find by name or label…" aria-label="Find a token by name or label" title="Enter goes to the first one" autocomplete="off" hidden>
         <ul id="tokenList" class="token-list"></ul>
+        <p class="meta">To select several, hold on an empty spot of the map, then drag a box around them.</p>
         <div class="row">
           <button id="clearBubblesBtn" class="btn small ghost" hidden>Clear speech bubbles</button>
           <button id="clearTokensBtn" class="btn small ghost danger">Remove all tokens</button>
@@ -237,8 +257,11 @@
             <dt>Token</dt><dd>Tap it to select it, drag it to move it</dd>
             <dt>Speech</dt><dd>Double-tap a token</dd>
             <dt>Note</dt><dd>Double-tap an empty spot</dd>
-            <dt>Area template</dt><dd>Tap one to select it, then drag it. The white handle aims it</dd>
+            <dt>Area template</dt><dd>Drag a shape sideways out of this panel, onto the map. Tap a template to select it, then drag it. The white handle aims it</dd>
+            <dt>Select several</dt><dd>Hold on an empty spot until it pulses, then drag a box. Hold one more to add it, or to take it out (a note: hold its top strip). Then drag any of them to move them all, or use their card to make them private, label or delete them</dd>
             <dt>Labels</dt><dd>Drag one sideways out of this panel, onto a token or an area</dd>
+            <dt>Private</dt><dd>The eye in a token’s or template’s card, in the lists, or on a note</dd>
+            <dt>Player View</dt><dd>Once it’s open, the padlock in the bar at the bottom right locks it on its spot</dd>
             <dt>Undo / redo</dt><dd>The arrows in the bar at the bottom right</dd>
           </dl>
           <p class="meta">Made for computers and tablets. Not recommended on a phone.</p>
@@ -248,6 +271,8 @@
           <dt>Pan</dt><dd>Drag empty space · or hold <kbd>Space</kbd> / middle-drag</dd>
           <dt>Zoom</dt><dd>Mouse wheel · <kbd>+</kbd> <kbd>−</kbd> · <kbd>F</kbd> fit map. From far away tokens show as dots and the grid skips lines: point at a dot to see who it is</dd>
           <dt>Move token</dt><dd>Drag it · arrow keys move 1 <span class="cell-one">square</span></dd>
+          <dt>Select several</dt><dd>Hold the mouse button on an empty spot until it pulses, then drag a box. Or <kbd>Shift</kbd>+drag, which adds to what’s selected · <kbd>Shift</kbd>+click adds one, or takes it out, on the map and in the lists. A token counts when its center is in the box, templates and notes when they’re completely inside</dd>
+          <dt>Selected together</dt><dd>Drag any of them or use the arrow keys to move them all · <kbd>V</kbd> makes them all private, or all viewable · a label dropped on one goes on every token · <kbd>Del</kbd></dd>
           <dt>Free place</dt><dd>Hold <kbd>Alt</kbd> or <kbd>Shift</kbd> while dropping</dd>
           <dt>Duplicate</dt><dd><kbd>Ctrl</kbd>+<kbd>D</kbd></dd>
           <dt>Delete</dt><dd><kbd>Del</kbd></dd>
@@ -256,7 +281,7 @@
           <dt>Coordinates</dt><dd><kbd>C</kbd></dd>
           <dt>Hide panel</dt><dd><kbd>Tab</kbd></dd>
           <dt>Token picture</dt><dd>Drop an image file onto a token</dd>
-          <dt>Area template</dt><dd><kbd>T</kbd> places one · click a template to select it</dd>
+          <dt>Area template</dt><dd>Drag a shape from the sidebar onto the map, or press <kbd>T</kbd> and click the map · click a template to select it</dd>
           <dt>Aim / rotate</dt><dd>Drag the white handle · <kbd>R</kbd> / <kbd>Shift</kbd>+<kbd>R</kbd> turns 15°</dd>
           <dt>Move template</dt><dd>Drag it once selected · arrow keys move 1 <span class="cell-one">square</span></dd>
           <dt>Replay</dt><dd><kbd>←</kbd> <kbd>→</kbd> step · <kbd>Space</kbd> play/pause · <kbd>Home</kbd> / <kbd>End</kbd></dd>
@@ -265,6 +290,9 @@
           <dt>Speech</dt><dd>Double-click a token · or select it and press <kbd>Enter</kbd> (speech) / <kbd>Shift</kbd>+<kbd>Enter</kbd> (thought). In the bubble: <kbd>Enter</kbd> done · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line · <kbd>Esc</kbd> cancel</dd>
           <dt>Dice</dt><dd><b>Dice</b> (bottom right) or <kbd>D</kbd> · click a die to roll it · <b>+ Roll</b> there saves a roll with a label and color, click it to roll it again · <b>+ Group</b> groups saved rolls, with a <b>Roll all</b> button</dd>
           <dt>Token rolls</dt><dd>Select a token and use <b>+ Add roll</b> in its card · its rolls then show as buttons beside it whenever it’s selected</dd>
+          <dt>Private</dt><dd><kbd>V</kbd> makes the selected token or template private, or viewable again · a note has an eye in its top strip. Undo never reveals anything</dd>
+          <dt>Player View</dt><dd><b>Spawn Player View</b> opens it · <kbd>K</kbd> locks it on its spot, or lets it follow you again. <kbd>F11</kbd> in that window fills the screen</dd>
+          <dt>Secret rolls</dt><dd><b>Secret</b> in the dice: only you see the results. Rolls from a private token are always secret</dd>
           <dt>Labels</dt><dd>Drag from the sidebar onto a token or template · remove with × in the token card · <kbd>L</kbd> shows/hides</dd>
         </dl>
       </details>
@@ -289,6 +317,8 @@
         <svg id="hexGhostSvg" width="1" height="1"><path id="hexGhost"/></svg>
         <div id="moveLabel" class="move-label"></div>
         <div id="calibRect"></div>
+        <div id="boxRect"></div>
+        <div id="pvFrame" hidden><span>Players see this</span></div>
       </div>
     </div>
 
@@ -335,6 +365,7 @@
         <input id="edName" type="text" maxlength="40" aria-label="Token name" autocomplete="off">
         <button id="edClose" class="icon-btn" title="Deselect (Esc)" aria-label="Deselect">&times;</button>
       </div>
+      <div id="edVis" class="seg two vis" role="radiogroup" aria-label="Who can see this token"></div>
       <div id="edSwatches" class="swatches"></div>
       <div class="ed-row">
         <select id="edSize" aria-label="Token size"></select>
@@ -362,6 +393,26 @@
       </div>
     </div>
 
+    <div id="groupEditor" class="hud editor" role="group" aria-labelledby="grCount" hidden>
+      <div class="ed-head">
+        <b id="grCount" class="gr-count"></b>
+        <button id="grClose" class="icon-btn" title="Deselect (Esc)" aria-label="Deselect">&times;</button>
+      </div>
+      <div id="grKinds" class="gr-kinds"></div>
+      <div id="grVis" class="seg two vis" role="radiogroup" aria-label="Who can see these"></div>
+      <div id="grMixed" class="muted" hidden></div>
+      <div id="grLbls" class="ed-lbls">
+        <div id="grLabels" class="ed-lbl-pills"></div>
+        <select id="grAddLabel" class="lbl-add" aria-label="Add a label to all these tokens"></select>
+      </div>
+      <p class="meta">Drag any of them to move them all.</p>
+      <div class="ed-row">
+        <button id="grDel" class="btn small ghost danger" title="Delete">Delete all of these</button>
+      </div>
+    </div>
+
+    <div id="holdPulse" aria-hidden="true"></div>
+
     <div id="tplEditor" class="hud editor" hidden>
       <div class="ed-head">
         <span id="tplEdIcon" class="ed-icon" aria-hidden="true"></span>
@@ -376,6 +427,7 @@
         <label class="field" data-for="rect line"><span>Width <span class="unit">ft</span></span><input id="tplEdW" type="number" min="0" step="5"></label>
         <label class="field" data-for="rect line cone">Angle °<input id="tplEdA" type="number" step="15"></label>
       </div>
+      <div id="tplEdVis" class="seg two vis" role="radiogroup" aria-label="Who can see this template"></div>
       <div id="tplEdSwatches" class="swatches"></div>
       <div class="hits-box">
         <div id="tplEdHitCount" class="muted"></div>
@@ -418,6 +470,7 @@
     <div id="diceTray" class="hud dice" role="group" aria-label="Dice" hidden>
       <div class="dice-head">
         <b>Dice</b>
+        <button id="diceSecret" class="btn small ghost" aria-pressed="false" title="Secret rolls: players can’t see the results, and they aren’t recorded">Secret</button>
         <button id="diceClear" class="btn small ghost" title="Empties the list of results. Saved rolls stay." hidden>Clear results</button>
         <button id="diceClose" class="icon-btn" title="Close (D)" aria-label="Close dice">&times;</button>
       </div>
@@ -483,11 +536,14 @@
       <button id="zoomIn" class="icon-btn" title="Zoom in (+)" aria-label="Zoom in">+</button>
       <span class="sep"></span>
       <button id="fitBtn" class="btn small ghost" title="Fit map to window (F)">Fit</button>
+      <button id="pvHudLock" class="icon-btn" aria-label="Lock Player View" aria-pressed="false" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path class="shut" d="M5 7V5a3 3 0 0 1 6 0v2"/><path class="ajar" d="M5 7V4.6a3 3 0 0 1 5.8-1"/></svg></button>
       <span class="sep"></span>
       <button id="noteHudBtn" class="btn small ghost" title="Add a sticky note (or double-click the map)">+ Note</button>
       <button id="diceHudBtn" class="btn small ghost" title="Roll dice (D)" aria-expanded="false" aria-controls="diceTray">Dice</button>
     </div>
 
+    <div id="pvWait" class="pv-wait">The map will show up here.</div>
+    <div id="pvRolls" class="pv-rolls"></div>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
   </main>
 </div>
