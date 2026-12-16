@@ -30,9 +30,14 @@
       <!-- MAP -->
       <section class="panel">
         <h2>Map</h2>
-        <button id="loadMapBtn" class="btn primary wide">Load image or PDF…</button>
-        <input id="mapInput" type="file" accept="image/*,application/pdf,.pdf" hidden>
+        <button id="loadMapBtn" class="btn primary wide">Load image, PDF or video…</button>
+        <input id="mapInput" type="file" accept="image/*,application/pdf,.pdf,video/*" hidden>
         <p id="mapMeta" class="meta"></p>
+        <div id="mapVidRow" class="map-vid" hidden>
+          <button id="mapVidPlay" class="icon-btn"></button>
+          <input id="mapVidPos" type="range" min="0" max="1000" step="1" value="0" aria-label="Moment of the animation">
+          <span id="mapVidTime"></span>
+        </div>
         <label id="pdfPageRow" class="field" hidden>PDF page
           <select id="pdfPage"></select>
         </label>
@@ -64,6 +69,47 @@
           <button id="privateAll" class="btn small ghost">Make all viewable</button>
         </div>
         <p class="meta">A second window with only what’s viewable, to share on Discord or put on another screen. Keep it in sight: browsers stop drawing a window that’s completely covered.</p>
+      </section>
+
+      <!-- MEDIA -->
+      <section class="panel" id="mediaPanel">
+        <h2>Media <span id="mediaCount" class="count"></span><button id="mediaAdd" class="btn small ghost h2-btn">+ Add files</button></h2>
+        <input id="mediaInput" type="file" accept="audio/*,video/*,image/*" multiple hidden>
+        <div id="mediaReconnect" class="media-banner" hidden>
+          <p id="mediaReconnectText" class="meta"></p>
+          <button id="mediaReconnectBtn" class="btn small primary">Reconnect files</button>
+        </div>
+        <div class="media-box">
+          <div class="media-head"><span id="layerHeadIcon" class="mh-pin"></span>Always playing <span id="layerCount" class="mh-count"></span><button id="layerStopAll" class="btn small ghost" hidden>Stop all</button></div>
+          <ul id="layerList" class="media-list"></ul>
+          <div class="media-foot"><label class="check"><input id="mediaDuck" type="checkbox" checked> Turn these down while a video plays</label></div>
+        </div>
+        <div class="media-box">
+          <div class="media-head">Playlist</div>
+          <div class="media-now">
+            <div class="mn-row">
+              <span id="mnIcon" class="mn-icon"></span><b id="mnName"></b>
+              <button id="mnPlay" class="icon-btn" hidden></button>
+              <button id="mnStop" class="icon-btn" hidden><svg class="mi filled" viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.2"/></svg></button>
+            </div>
+            <div id="mnBar" class="mn-bar"><div id="mnFill"></div></div>
+            <div class="mn-time"><span id="mnTime"></span><span id="mnRound"></span></div>
+            <div class="mn-ctrl">
+              <button id="mnPrev" class="icon-btn" title="Previous" aria-label="Previous"></button>
+              <button id="mnNext" class="icon-btn" title="Next" aria-label="Next"></button>
+              <span id="mnVolIcon" class="mn-vol" title="Playlist volume"></span>
+              <input id="mediaVol" type="range" min="0" max="100" step="1" value="80" aria-label="Playlist volume">
+            </div>
+            <p id="mediaNote" class="media-note" hidden></p>
+          </div>
+          <ul id="playList" class="media-list"></ul>
+          <div class="media-foot">
+            <label class="check"><input id="mediaAuto" type="checkbox" checked> Play the next one automatically</label>
+            <label class="check"><input id="mediaWrap" type="checkbox"> Start over after the last one</label>
+          </div>
+        </div>
+        <p class="meta">It plays where players hear it: in the Player View while it’s open, otherwise here. Pictures and videos cover the map. Drop files on this panel, or music anywhere. A video dropped on the map becomes the map.</p>
+        <p id="mediaKeep" class="meta" hidden>This browser can’t keep the list, so it empties when the page is refreshed. Chrome and Edge keep it.</p>
       </section>
 
       <!-- GRID -->
@@ -262,6 +308,8 @@
             <dt>Labels</dt><dd>Drag one sideways out of this panel, onto a token or an area</dd>
             <dt>Private</dt><dd>The eye in a token’s or template’s card, in the lists, or on a note</dd>
             <dt>Player View</dt><dd>Once it’s open, the padlock in the bar at the bottom right locks it on its spot</dd>
+            <dt>Animated map</dt><dd>Load an MP4 or WebM as the map. Pause it, or pick a moment, with the bar under its name in the Map panel</dd>
+            <dt>Media</dt><dd><b>+ Add files</b> in the Media panel. Tap one to play it, or its badge for how many times it plays. The pin keeps a track playing under everything. Drag a grip to move a file in the list</dd>
             <dt>Undo / redo</dt><dd>The arrows in the bar at the bottom right</dd>
           </dl>
           <p class="meta">Made for computers and tablets. Not recommended on a phone.</p>
@@ -294,6 +342,8 @@
           <dt>Player View</dt><dd><b>Spawn Player View</b> opens it · <kbd>K</kbd> locks it on its spot, or lets it follow you again. <kbd>F11</kbd> in that window fills the screen</dd>
           <dt>Secret rolls</dt><dd><b>Secret</b> in the dice: only you see the results. Rolls from a private token are always secret</dd>
           <dt>Labels</dt><dd>Drag from the sidebar onto a token or template · remove with × in the token card · <kbd>L</kbd> shows/hides</dd>
+          <dt>Animated map</dt><dd>Load or drop an MP4 or WebM as the map · pause it, or pick a moment, with the bar under its name in the Map panel. The Player View shows the same frame</dd>
+          <dt>Media</dt><dd><b>+ Add files</b> in the Media panel, or drop files on the panel (music anywhere) · click one to play it · its badge (<b>Once</b>, <b>2×</b>, <b>Loop</b>) sets how many times it plays · the pin moves a track to <b>Always playing</b>, where several play at once, each at its own volume · drag the grip to move a file in the list · <kbd>Esc</kbd> takes a picture or video off this window’s map</dd>
         </dl>
       </details>
     </div>
@@ -324,11 +374,14 @@
 
     <canvas id="coordEdges" class="coords" aria-hidden="true" hidden></canvas>
 
+    <div id="mediaStage" class="media-stage"><div class="ms-frame"></div><button id="mediaBack" class="btn small">Back to the map <span class="muted if-mouse">(Esc)</span></button></div>
+    <div id="mediaChip" class="media-chip" aria-hidden="true" hidden><svg class="mi" viewBox="0 0 16 16"><path d="M6 12V3.6l7-1.6v8.4"/><circle cx="4.3" cy="12" r="1.8"/><circle cx="11.3" cy="10.4" r="1.8"/></svg><span class="eq"><i></i><i></i><i></i></span></div>
+
     <div id="empty" class="empty">
       <div class="empty-card hud">
         <div class="empty-icon" aria-hidden="true"></div>
         <h2><span class="if-mouse">Drop a battle map here</span><span class="if-finger">Add a battle map</span></h2>
-        <p>PNG, JPG, WebP or PDF.<span class="if-mouse"> You can also paste an image with <kbd>Ctrl</kbd>+<kbd>V</kbd>.</span><span class="if-finger"> For a blank one, use <b>Blank battlefield</b> in the tools panel.</span></p>
+        <p>PNG, JPG, WebP or PDF, or an animated map in MP4 or WebM.<span class="if-mouse"> You can also paste an image with <kbd>Ctrl</kbd>+<kbd>V</kbd>.</span><span class="if-finger"> For a blank one, use <b>Blank battlefield</b> in the tools panel.</span></p>
         <button id="emptyLoadBtn" class="btn primary">Choose a file</button>
         <div id="pastBoards" class="past" hidden>
           <button id="continueBtn" class="btn">Continue last board</button>
@@ -553,6 +606,7 @@
   <form method="dialog"><button class="btn primary wide">Use it anyway</button></form>
 </dialog>
 <div id="dropOverlay" class="drop-overlay"><div>Drop to load</div></div>
+<button id="pvSound" class="pv-sound" hidden>Click here to turn on the sound</button>
 <script src="app.js"></script>
 </body>
 </html>

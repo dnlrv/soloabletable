@@ -20,11 +20,18 @@ Don't trust the website? That's cool. Download it and run it completely local. S
 
 Your board is saved as you go, and a downloaded copy works offline. The next time you open it, **Continue last board** brings it back.
 
+## What's new in 1.9
+
+- **Music, videos and pictures:** a Media panel with a playlist and an **Always playing** box for background sound, like rain and a tavern at once, each at its own volume. Everything plays in the Player View, so players hear and see it through your screen share. See [Music, videos and pictures](#music-videos-and-pictures)
+- **Animated maps:** use an MP4 or WebM video as the battle map, like the looping maps many creators make for VTTs. Pause it, or pick a moment, and the Player View shows the same frame. See [Maps](#maps)
+- Videos a browser can't play, such as AVI files, can be converted to MP4 with the free HandBrake
+
 ## Features
 
 ### Maps
 
 - Load a PNG, JPG, WebP or PDF by dropping it on the page, choosing a file, or pasting an image with `Ctrl`+`V`
+- **Animated maps:** load an MP4 or WebM video as the map, like the looping battle maps many creators make for VTTs. It plays silently and on repeat, in the Player View too. Pause it, or pick a moment, with the bar under its name in the Map panel, and the Player View freezes on the same frame. If one won't play, convert it as described under [Music, videos and pictures](#music-videos-and-pictures)
 - Pick which page of a PDF to use
 - Make a blank battlefield of up to 500 × 500 squares, in any ground color
 - Pan, zoom from 3% to 1200%, and fit the map to the window
@@ -105,6 +112,36 @@ Running the game for others? **Spawn Player View** opens a second window with on
 
 Private covers tokens, templates and notes, not parts of the map: there's no fog of war. Browsers stop drawing a window that's completely covered, so keep the Player View in sight while you share it: side by side with the main window, or on another screen. If nothing opens, allow pop-ups for the page.
 
+### Music, videos and pictures
+
+Set the mood with your own files: tavern music, rain, a boss theme, a picture of the villain, a short video. They stay on your computer, and players hear and see them through your screen share.
+
+- **Playlist:** plays one thing at a time. Click a file to play it. Pictures and videos cover the map until they end or you stop them
+- **How many times:** every file has a badge. Type how many times it plays, from 1 to 99, or tick **Loop until stopped**. For a picture, set how many seconds it stays up
+- **Play the next one automatically**, and **Start over after the last one** to go round and round
+- **Always playing:** pin a music track, and it moves to its own box, where it keeps playing under everything else. Rain, a crowded tavern and a fire can play at once, each at its own volume. **Turn these down while a video plays** makes room for the video's sound
+- Drop files onto the Media panel, or use **+ Add files**. Music can also be dropped anywhere on the window, and a dropped folder adds the files in it. A video dropped on the map itself becomes the battle map instead
+- While the Player View is open, everything plays there, in the window you share. Otherwise it plays in the main window. If you close the Player View, the music carries on in the main window
+- When you share the Player View on Discord, make sure the stream's sound is on
+
+Browsers want a click before a page plays sound. If the Player View has been refreshed, the music waits until you click anywhere in it once, and both windows tell you so.
+
+It plays MP3, WAV, OGG, Opus, M4A, AAC and FLAC music, MP4, WebM and MOV videos, and PNG, JPG, WebP, GIF, AVIF, BMP and SVG pictures. Some videos won't play in a browser: AVI, FLV, DivX and Xvid files, movie rips with DTS or TrueHD sound, and in some browsers HEVC (H.265) video or Dolby sound. Convert those with [HandBrake](https://handbrake.fr/), which is free. Its default preset makes an MP4 with H.264 video and AAC sound, which plays in every browser.
+
+#### Why does the browser ask before it opens my files again?
+
+That question comes from your browser, not from soloabletable, and nothing is being uploaded.
+
+The Media list doesn't copy your files. It only remembers where each one is, with a pointer that the browser keeps for it, and the files are played straight from your computer. When you close the browser, the browser takes back every website's access to your files. That's a safety rule of the browser, the same for every website, and a page can't turn it off.
+
+So the next time you open the app, your list is still there, with a **Reconnect files** button. Click it, and the browser asks, in its own words, whether this page may open those files again. One answer covers the whole list.
+
+- If your browser offers **Allow on every visit**, choose it, and it won't ask again
+- If you say no, the files stay in the list, and you can reconnect whenever you like
+- The page can only open the files you added. It can't look around the rest of your computer
+- A file you moved or renamed is marked **Moved or renamed**. **Find it** lets you show where it is now
+- Firefox and Safari don't let pages keep these pointers, so there the list empties when you refresh the page, and you add the files again
+
 ### Encounter recording
 
 - Record a fight as a list of moves, like a chess score sheet: "Goblin 1: C4 → F6 (15 ft)"
@@ -152,6 +189,7 @@ Private covers tokens, templates and notes, not parts of the map: there's no fog
 | Show or hide labels | `L` |
 | Show or hide the side panel | `Tab` |
 | Cancel or deselect | `Esc` |
+| Take a picture or video off the main window's map | `Esc` |
 | During a replay | `←` `→` step, `Space` plays and pauses, `Home` and `End` jump to the start and end |
 
 The full list, including the Markdown for notes, is in the app under **Controls & shortcuts**.
@@ -167,6 +205,7 @@ It works by touch on tablets, and a large touchscreen can be your tabletop.
 - Move a note by its top strip. On a small note, its buttons work for that too
 - Double-tap a token for a speech bubble, or an empty spot for a note
 - Undo and redo are in the bar at the bottom right
+- In the Media panel, tap a file to play it, and drag its grip to move it in the list
 - The Player View may open as a new tab instead of a window on a tablet. It's made for a computer with room for two windows
 
 Phones aren't recommended: there isn't enough room for the map and its tools.
@@ -174,6 +213,7 @@ Phones aren't recommended: there isn't enough room for the map and its tools.
 ## Your data
 
 - Nothing you load or make is uploaded. There are no cookies and no tracking.
+- Music, videos and pictures in the Media panel stay on your computer. The list only remembers where they are: see [Why does the browser ask before it opens my files again?](#why-does-the-browser-ask-before-it-opens-my-files-again)
 - The website is hosted on GitHub Pages, and [GitHub logs the IP addresses of visitors](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages) for security. Opening a downloaded copy from your own computer avoids that.
 - Boards are saved in your browser profile, and only once you've put something on one. Another browser, browser profile, computer login or computer can't see them.
 - **If you share a computer, others may be able to see your boards.** There are no accounts, so anyone using the same browser profile can open your saved boards, delete them, or push them out by making new ones. To leave nothing behind, save a scene file if you want to keep the board, press **New board**, then use **Delete saved boards** on the start screen. Or use a private window, which forgets everything when you close it.
@@ -185,7 +225,9 @@ Phones aren't recommended: there isn't enough room for the map and its tools.
 - Undo covers tokens, templates, labels, notes, bubbles, saved rolls and switching the grid's shape. It doesn't cover loading a map or adjusting the other grid settings.
 - A scene file keeps the PDF page you were using, not the whole PDF.
 - Scene files include your private things, marked as private. Anyone you give the file to can read them.
+- An animated map goes inside scene files and recordings like a picture does, so they're a bit bigger than the video itself.
 - The list of dice results starts empty after a reload. Saved rolls are kept.
+- The Media list belongs to your browser, not to a board: it stays the same when you switch boards, and it isn't in scene files or recordings.
 - It was tested in Chromium-based browsers, such as Microsoft Edge. Other modern browsers may work but haven't been tested.
 
 ## Project files

@@ -233,7 +233,7 @@
   }
   function stateRecord() {
     return {
-      v: 1, at: Date.now(), grid: S.grid, tokens: S.tokens, templates: S.templates, labels: S.labels, notes: S.notes, savedRolls: S.savedRolls, rollGroups: S.rollGroups, hitRule: S.hitRule,
+      v: 1, at: Date.now(), mapHold, grid: S.grid, tokens: S.tokens, templates: S.templates, labels: S.labels, notes: S.notes, savedRolls: S.savedRolls, rollGroups: S.rollGroups, hitRule: S.hitRule,
       images: usedImages(), view: S.view, showNames: S.showNames, showLabels: S.showLabels, showNotes: S.showNotes, coords: S.coords,
       newPrivate: S.newPrivate, tplPrivate: S.tplPrivate, secretRolls: S.secretRolls,
     };
@@ -1667,18 +1667,118 @@
       i.src = src;
     });
   }
+  // An animated map is a video: muted and looping, where the picture would be. Browsers let muted video play by itself.
+  let mapVid = null;
+  const isVideoBlob = (b) => (b.type || '').startsWith('video/');
+  const VIDEO_TYPES = { '.webm': 'video/webm', '.mov': 'video/quicktime', '.ogv': 'video/ogg', '.mkv': 'video/x-matroska' };
+  function asVideo(file) { // a video file the browser didn't name: named, so it's known for one after a reload too
+    if (isVideoBlob(file)) return file;
+    const ext = (/\.[^.]+$/.exec(file.name || '') || [''])[0].toLowerCase();
+    return new Blob([file], { type: VIDEO_TYPES[ext] || 'video/mp4' });
+  }
+  function loadVideo(url) {
+    return new Promise((res, rej) => {
+      const v = document.createElement('video');
+      let done = false, timer = 0;
+      const fail = (msg) => {
+        if (done) return;
+        done = true; clearTimeout(timer);
+        v.removeAttribute('src'); v.load();
+        rej(new Error(msg || 'This browser can’t show that video. Convert it to MP4 (H.264 video), for example with the free HandBrake.'));
+      };
+      Object.assign(v, { id: 'mapVid', muted: true, defaultMuted: true, loop: true, playsInline: true, preload: 'auto', disablePictureInPicture: true });
+      v.setAttribute('aria-hidden', 'true');
+      v.addEventListener('loadedmetadata', () => {
+        if (!v.videoWidth || !v.videoHeight) return fail(); // only its sound plays here
+        done = true; clearTimeout(timer); res(v);
+      });
+      v.addEventListener('error', () => fail());
+      timer = setTimeout(() => fail('That video took too long to open.'), 30000);
+      v.src = url;
+    });
+  }
+  function dropMapVideo() {
+    if (!mapVid) return;
+    mapVid.pause(); mapVid.removeAttribute('src'); mapVid.load(); mapVid.remove();
+    mapVid = null;
+  }
+  // Pausing an animated map, or picking a moment of it (under its name in the Map panel). The Player View shows the
+  // same frame: while it plays the two windows aren't frame for frame together, which a loop doesn't need.
+  let mapHold = null;  // the board's animated map is paused: { id, at } (kept with the board)
+  let pvMapT = null;   // in the Player View: how the board's window has it, { id, paused, at, when }
+  let mapScrub = false;
+  const cleanHold = (h) => (h && typeof h.id === 'string' && Number.isFinite(h.at) ? { id: h.id, at: Math.max(0, h.at) } : null);
+  function mapTimeApply() { // the map video, as it should be in this window
+    const v = mapVid;
+    if (!v || !S.map) return;
+    let paused = false, at = null;
+    if (isPlayerView) {
+      const t = pvMapT && pvMapT.id === S.map.id ? pvMapT : null;
+      if (t) { paused = t.paused; at = t.paused ? t.at : t.at + (performance.now() - t.when) / 1000; }
+    } else if (!rp && mapHold && mapHold.id === S.map.id) { paused = true; at = mapHold.at; }
+    if (at !== null) { const d = v.duration; v.currentTime = Number.isFinite(d) && d > 0 ? at % d : at; }
+    if (paused) v.pause(); else v.play().catch((err) => console.warn(err));
+  }
+  function mapTimeTell() { // the Player View: paused or not, and where
+    if (!pv || !pv.ready) return;
+    if (mapHold) tell(pv.win, 'maptime', { id: mapHold.id, paused: true, at: mapHold.at });
+    else if (!rp && mapVid && S.map) tell(pv.win, 'maptime', { id: S.map.id, paused: false, at: mapVid.currentTime });
+  }
+  function mapVidToggle() {
+    if (!mapVid || rp || !S.map) return;
+    if (mapHold) { mapHold = null; mapVid.play().catch((err) => console.warn(err)); } else { mapVid.pause(); mapHold = { id: S.map.id, at: mapVid.currentTime }; }
+    mapTimeTell(); changed(); renderMapVid();
+  }
+  function mapVidSeek(frac, done) {
+    const v = mapVid, d = v && v.duration;
+    if (!v || rp || !Number.isFinite(d) || !(d > 0)) return;
+    v.currentTime = clamp(frac * d, 0, Math.max(0, d - 0.05)); // (the very end is the start again)
+    if (mapHold) mapHold.at = v.currentTime;
+    if (done) { mapTimeTell(); if (mapHold) changed(); }
+  }
+  function renderMapVid() {
+    const row = $('mapVidRow'), v = mapVid;
+    row.hidden = !v || !!rp;
+    if (row.hidden) return;
+    const d = v.duration, known = Number.isFinite(d) && d > 0, icon = v.paused ? 'play' : 'pause', btn = $('mapVidPlay');
+    if (btn.dataset.icon !== icon) { btn.replaceChildren(mIcon(icon)); btn.dataset.icon = icon; }
+    btn.title = v.paused ? 'Play the animation' : 'Pause the animation';
+    btn.setAttribute('aria-label', btn.title);
+    const pos = $('mapVidPos');
+    pos.disabled = !known;
+    if (!mapScrub) pos.value = known ? Math.round((v.currentTime / d) * 1000) : 0;
+    $('mapVidTime').textContent = known ? `${mTime(v.currentTime)} / ${mTime(d)}` : mTime(v.currentTime);
+  }
+  function bindMapVid() {
+    $('mapVidPlay').addEventListener('click', mapVidToggle);
+    const pos = $('mapVidPos');
+    pos.addEventListener('input', () => { mapScrub = true; mapVidSeek(pos.value / 1000, false); renderMapVid(); });
+    pos.addEventListener('change', () => { mapScrub = false; mapVidSeek(pos.value / 1000, true); renderMapVid(); });
+  }
   async function setMap(m, { fit = true } = {}) {
     const url = URL.createObjectURL(m.blob);
-    let img;
-    try { img = await loadImage(url); } catch (e) { URL.revokeObjectURL(url); throw e; }
+    let img = null, vid = null;
+    try {
+      if (isVideoBlob(m.blob)) vid = await loadVideo(url); else img = await loadImage(url);
+    } catch (e) { URL.revokeObjectURL(url); throw e; }
+    dropMapVideo();
     if (S.map && S.map.url) URL.revokeObjectURL(S.map.url);
     S.map = {
       id: m.id || uid(), // lets an encounter recording notice when the map is swapped
       name: m.name || 'Map', blob: m.blob, url,
-      width: img.naturalWidth, height: img.naturalHeight,
+      width: vid ? vid.videoWidth : img.naturalWidth, height: vid ? vid.videoHeight : img.naturalHeight,
       pdfBlob: m.pdfBlob || null, page: m.page || 1, pageCount: m.pageCount || 1,
     };
-    mapImg.src = url;
+    if (!isPlayerView && !rp && mapHold && mapHold.id !== S.map.id) mapHold = null; // another map: it plays
+    if (vid) {
+      mapImg.removeAttribute('src');
+      vid.style.width = S.map.width + 'px';
+      vid.style.height = S.map.height + 'px';
+      mapImg.after(vid);
+      mapVid = vid;
+      if (!isPlayerView) for (const t of ['timeupdate', 'play', 'pause', 'durationchange', 'seeked']) vid.addEventListener(t, renderMapVid);
+      mapTimeApply();
+    } else mapImg.src = url;
     mapImg.style.width = S.map.width + 'px';
     mapImg.style.height = S.map.height + 'px';
     document.body.classList.add('has-map');
@@ -1686,10 +1786,11 @@
     if (fit) fitMap();
   }
   function renderMapInfo() {
+    renderMapVid();
     const meta = $('mapMeta'), row = $('pdfPageRow'), sel = $('pdfPage');
     const m = S.map;
     if (!m) {
-      meta.textContent = finger.matches ? 'No map yet. Load a picture or a PDF, or start a blank battlefield.'
+      meta.textContent = finger.matches ? 'No map yet. Load a picture, a PDF or a video, or start a blank battlefield.'
         : 'No map yet. Drag a file onto the window, paste an image, or start a blank battlefield.';
       row.hidden = true;
       return;
@@ -1763,6 +1864,7 @@
   const isPdf = (f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name || '');
   const isImage = (f) => (f.type || '').startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|avif|svg)$/i.test(f.name || '');
   const isJson = (f) => f.type === 'application/json' || /\.json$/i.test(f.name || '');
+  const isVideo = (f) => mediaKind(f) === 'video'; // (see the Media panel)
 
   // Map-changing actions (load, PDF page, blank, scene import) run one at a time, in order.
   let mapQueue = Promise.resolve();
@@ -1778,8 +1880,12 @@
       } else if (isImage(file)) {
         await setMap({ name: file.name || 'Pasted image', blob: file });
         toast('Map loaded');
+      } else if (isVideo(file)) {
+        toast('Opening the video…', 0);
+        await setMap({ name: file.name, blob: asVideo(file) });
+        toast('Animated map loaded');
       } else {
-        return toast('That file type isn’t supported. Use PNG, JPG, WebP or PDF.', 4000, true);
+        return toast('That file type isn’t supported. Use PNG, JPG, WebP, PDF, MP4 or WebM.', 4000, true);
       }
       await saveMap(); changed();
     } catch (err) {
@@ -2030,7 +2136,7 @@
     if (data.kind === 'encounter') return startReplay(data);
     if (rp) return toast('Exit the replay first, then open a scene.');
     try {
-      if (data.map && typeof data.map.image === 'string' && data.map.image.startsWith('data:image/')) {
+      if (data.map && typeof data.map.image === 'string' && /^data:(image|video)\//.test(data.map.image)) {
         await setMap({ name: data.map.name || 'Map', blob: dataUrlToBlob(data.map.image), page: 1 }, { fit: false });
       }
       S.images = { ...S.images, ...cleanImages(data.images) };
@@ -2120,6 +2226,7 @@
       S.tplPrivate = (st.tplPrivate ?? st.newPrivate) === true;
       S.secretRolls = st.secretRolls === true;
     }
+    mapHold = cleanHold(st && st.mapHold); // an animated map that was paused
     if (mapRec && mapRec.blob) {
       try {
         await setMap(mapRec, { fit: false });
@@ -2135,7 +2242,8 @@
   let past = [];
   async function showPast() {
     try {
-      const ids = new Set((await idb.keys()).map((k) => (k.includes(':') ? k.slice(k.indexOf(':') + 1) : '')));
+      const parts = boardKeys(''); // (the Media list's keys aren't a board's)
+      const ids = new Set((await idb.keys()).filter((k) => parts.includes(k.split(':')[0])).map((k) => (k.includes(':') ? k.slice(k.indexOf(':') + 1) : '')));
       ids.delete(boardId);
       const all = await Promise.all([...ids].map(async (id) => {
         const [st, map, recording] = await Promise.all(boardKeys(id).slice(0, 3).map((k) => idb.get(k)));
@@ -4599,11 +4707,13 @@
     const m = rp.maps[id];
     let blob = null;
     if (m && m.blob instanceof Blob) blob = m.blob;
-    else if (m && typeof m.image === 'string' && m.image.startsWith('data:image/')) blob = dataUrlToBlob(m.image);
+    else if (m && typeof m.image === 'string' && /^data:(image|video)\//.test(m.image)) blob = dataUrlToBlob(m.image);
     rp.blobs.set(id, blob);
     return blob;
   }
   function clearMap() {
+    dropMapVideo();
+    if (!rp && !isPlayerView) mapHold = null;
     if (S.map && S.map.url) URL.revokeObjectURL(S.map.url);
     S.map = null;
     mapImg.removeAttribute('src');
@@ -5231,9 +5341,9 @@
   }
 
   function bindUI() {
-    bindMap(); bindGrid(); bindAddTokens(); bindTokenList(); bindLabels(); bindLabelCard(); bindTokenCard(); bindGroupCard();
+    bindMap(); bindMapVid(); bindGrid(); bindAddTokens(); bindTokenList(); bindLabels(); bindLabelCard(); bindTokenCard(); bindGroupCard();
     bindAreas(); bindAreaCard(); bindNotes(); bindDice(); bindRecording(); bindReplay(); bindScene();
-    bindView(); bindPointer(); bindKeys(); bindDrop(); bindPaste(); bindLeaving(); bindPlayerView();
+    bindView(); bindPointer(); bindKeys(); bindDrop(); bindPaste(); bindLeaving(); bindMedia(); bindPlayerView();
   }
   function bindMap() {
     onPick('mapInput', ['loadMapBtn', 'emptyLoadBtn'], handleFile);
@@ -5660,7 +5770,7 @@
     });
     window.addEventListener('blur', () => { spaceDown = false; viewport.classList.remove('space'); });
   }
-  function bindDrop() { // map, scene, or a picture onto a token
+  function bindDrop() { // map (a picture, PDF or video), scene, a picture onto a token, or files for the Media list
     const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
     let dragDepth = 0;
     window.addEventListener('dragenter', (e) => { if (hasFiles(e)) { e.preventDefault(); dragDepth++; dropOverlay.classList.add('show'); } });
@@ -5674,6 +5784,10 @@
       const file = e.dataTransfer.files[0];
       if (!file) return;
       const under = document.elementFromPoint(e.clientX, e.clientY);
+      const all = Array.from(e.dataTransfer.files);
+      const folder = Array.from(e.dataTransfer.items || []).some((i) => { const en = i.webkitGetAsEntry && i.webkitGetAsEntry(); return !!(en && en.isDirectory); });
+      // the Media list: what's dropped on its panel, folders, and music anywhere. A video dropped elsewhere is a map.
+      if (folder || (under && under.closest('#mediaPanel')) || all.every((f) => mediaKind(f) === 'audio')) return mDrop(e.dataTransfer);
       const tokEl = under && under.closest('.token');
       if (tokEl && isImage(file)) {
         withPicture(file, (data) => {
@@ -5701,6 +5815,7 @@
       // it, and after a reload the recording catches up with the board (see loadRecording).
       if (leaving || !rec) saveState({}, leaving);
       if (rec) saveRecNow(leaving);
+      if (mSaveTimer) saveMedia(leaving);
     };
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(false); });
     window.addEventListener('pagehide', () => flush(true));
@@ -5713,6 +5828,7 @@
       if (e.key === 'Escape') e.target.blur();
       return;
     }
+    if (e.key === 'Escape' && !pv && mOnScreen()) { mStopNow(); return; } // a picture or video over this window's map
     if (rp) {
       const viewKey = !(e.ctrlKey || e.metaKey || e.altKey) && ['c', 'C', 'f', 'F', 'g', 'G', 'n', 'N', 'l', 'L', '+', '=', '-', '_', '0', 'Tab'].includes(e.key);
       if (!viewKey) {
@@ -5899,7 +6015,7 @@
   }
   function adoptPlayerView(win) {
     if (pv) clearInterval(pv.watch);
-    pv = { win, ready: false, w: 0, h: 0, lock: null, sent: '', map: undefined, images: new Set(), timer: 0, watch: setInterval(pvGone, 1000) };
+    pv = { win, ready: false, w: 0, h: 0, lock: null, sent: '', map: undefined, images: new Set(), mfiles: new Map(), timer: 0, watch: setInterval(pvGone, 1000) };
     syncPlayerView();
   }
   function pvGone() {
@@ -5907,10 +6023,12 @@
     clearInterval(pv.watch); clearTimeout(pv.timer);
     pv = null;
     syncPlayerView();
+    mMoveOut(); // the music goes on, in this window
   }
   function fromPlayerView(e) {
     const d = e.data;
     if (!fromUs(e) || !e.source || e.source.opener !== window) return;
+    if (typeof d.kind === 'string' && d.kind.startsWith('m-')) { if (pv && pv.win === e.source) mOnReport(d.kind.slice(2), d); return; } // how the media plays
     if (d.kind === 'bye') { // closed, or only refreshed: it says so when it's back
       if (pv && pv.win === e.source) pv.ready = false;
       setTimeout(pvGone, 250);
@@ -5930,11 +6048,14 @@
       pv.sent = ''; pv.map = undefined; pv.images.clear();
       pvBoard();
       tell(pv.win, 'view', pv.lock ? { spot: pv.lock, lock: true } : { spot: pvSpot() });
+      mPvReady(d);
+      mapTimeTell();
       syncPlayerView();
     } else if (size !== `${pv.w} ${pv.h}`) syncPlayerView();
   }
   function syncPlayerView() {
     const lock = pv && pv.lock, frame = $('pvFrame');
+    mStatus(); // it says what players see
     $('pvOpen').textContent = pv ? 'Show Player View' : 'Spawn Player View';
     $('pvClose').hidden = $('pvHudLock').hidden = $('pvState').hidden = !pv;
     $('pvState').textContent = lock ? 'Locked: it stays on the outlined spot while you look elsewhere.' : 'It follows what you see.';
@@ -5956,6 +6077,692 @@
     syncPlayerView();
   }
 
+  // ------------------------------------------------------------------ media: music, videos and pictures for the table
+  // Files from your computer, in the Media panel: a playlist that plays one thing at a time, and Always playing tracks
+  // (pinned ones) that play together under everything, each at its own volume. They play where players hear and see
+  // them: in the Player View while it's open (it's the window you share), otherwise in this window.
+  //
+  // The board's window decides everything and keeps it as voices, one for each thing playing:
+  //   { id: the item's, seq, at, t, playing, round }
+  // seq changes whenever it should start over or jump, to the spot at (in seconds); t is how far it got, as last heard.
+  // The window that plays them (see mediaOutput) is sent the whole list every time, and makes itself match it.
+  //
+  // The list is yours, not the board's, and it's saved as the files' handles: the browser's own pointers to them, never
+  // copies, so nothing leaves your computer. Once the browser has been closed, it wants your OK before the page may
+  // open them again (Reconnect files): that's the browser's rule for every website. Browsers without handles (Firefox,
+  // Safari) keep the list until the page is refreshed.
+  const MEDIA_EXT = {
+    audio: ['.mp3', '.wav', '.ogg', '.oga', '.opus', '.m4a', '.aac', '.flac', '.weba'],
+    video: ['.mp4', '.m4v', '.webm', '.ogv', '.mov'],
+    image: ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.bmp', '.svg'],
+  };
+  const MEDIA_PICK = [{ description: 'Music, videos and pictures', accept: { 'audio/*': MEDIA_EXT.audio, 'video/*': MEDIA_EXT.video, 'image/*': MEDIA_EXT.image } }];
+  const MEDIA_KINDS = Object.keys(MEDIA_EXT);
+  const MEDIA_MAX = 300;      // files in the list
+  const DUCKED = 0.3;         // how loud Always playing tracks are while a video plays, when they're turned down
+  const canKeepFiles = typeof window.showOpenFilePicker === 'function';
+  function mediaKind(f) {
+    const type = String(f.type || '').split('/')[0];
+    if (MEDIA_KINDS.includes(type)) return type;
+    const ext = (/\.[^.]+$/.exec(f.name || '') || [''])[0].toLowerCase();
+    return MEDIA_KINDS.find((k) => MEDIA_EXT[k].includes(ext)) || null;
+  }
+  const mTime = (s) => {
+    s = Math.max(0, Math.floor(num(s, 0)));
+    const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, sec = String(s % 60).padStart(2, '0');
+    return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
+  };
+  const MI = { // icons, on a 16 × 16 grid
+    audio: '<path d="M6 12V3.6l7-1.6v8.4"/><circle cx="4.3" cy="12" r="1.8"/><circle cx="11.3" cy="10.4" r="1.8"/>',
+    video: '<rect x="1.5" y="4" width="9" height="8" rx="1.5"/><path d="m10.5 7 4-2.3v6.6l-4-2.3"/>',
+    image: '<rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><circle cx="5.5" cy="6.3" r="1.3"/><path d="m14.5 10.5-3.8-3.8-7.2 6.8"/>',
+    map: '<path d="m1.5 3.8 4-1.6 5 2 4-1.6v9.6l-4 1.6-5-2-4 1.6z"/><path d="M5.5 2.2v9.6M10.5 4.2v9.6"/>',
+    play: '<path d="M5 3.2v9.6L13 8z"/>',
+    pause: '<rect x="4" y="3" width="2.8" height="10" rx=".7"/><rect x="9.2" y="3" width="2.8" height="10" rx=".7"/>',
+    stop: '<rect x="4" y="4" width="8" height="8" rx="1.2"/>',
+    prev: '<path d="M4 3.5v9M12.5 4 6.5 8l6 4z"/>',
+    next: '<path d="M12 3.5v9M3.5 4l6 4-6 4z"/>',
+    pin: '<path d="M5.5 2.5h5M6.5 2.5v4L4 9h8L9.5 6.5v-4M8 9v4.5"/>',
+    vol: '<path d="M2.5 6h2.3L8 3.2v9.6L4.8 10H2.5z"/><path d="M10.8 5.6a3.2 3.2 0 0 1 0 4.8"/>',
+    grip: '<circle cx="6" cy="4" r="1.1"/><circle cx="10" cy="4" r="1.1"/><circle cx="6" cy="8" r="1.1"/><circle cx="10" cy="8" r="1.1"/><circle cx="6" cy="12" r="1.1"/><circle cx="10" cy="12" r="1.1"/>',
+    down: '<path d="m4.5 6.5 3.5 3.5 3.5-3.5"/>',
+    trash: '<path d="M2.8 4.3h10.4M6.3 4.3V2.6h3.4v1.7M4.3 4.3l.6 9h6.2l.6-9M6.9 6.8v4.2M9.1 6.8v4.2"/>',
+  };
+  const MI_FILLED = new Set(['play', 'pause', 'stop', 'grip']);
+  function mIcon(name) {
+    const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    s.setAttribute('viewBox', '0 0 16 16');
+    s.setAttribute('aria-hidden', 'true');
+    s.setAttribute('class', MI_FILLED.has(name) ? 'mi filled' : 'mi');
+    s.innerHTML = MI[name]; // (only the shapes above)
+    return s;
+  }
+
+  // ---- playing it, in whichever window players hear: an audio or video element for each voice, and the picture or
+  //      video on screen in stage. report(kind, data) tells the board's window 'stat' (how far each one got), 'ended',
+  //      'error' (this browser can't play it) and 'blocked' (the browser wants a click in this window first).
+  function mediaOutput(stage, report) {
+    const frame = stage.querySelector('.ms-frame');
+    const files = new Map(); // id -> File, as long as this window is open
+    const live = new Map();  // id -> { el, kind, seq, file, url }
+    let voices = [], blocked = false;
+    const sounding = (v) => v.kind !== 'image';
+    function setBlocked(on) { if (blocked !== on) { blocked = on; report('blocked', { on }); } }
+    function stat() {
+      const list = [...live].filter(([, v]) => sounding(v)).map(([id, v]) => ({ id, seq: v.seq, t: v.el.currentTime, dur: v.el.duration }));
+      if (list.length) report('stat', { voices: list });
+    }
+    function drop(id) {
+      const v = live.get(id);
+      live.delete(id);
+      if (sounding(v)) { v.el.pause(); v.el.removeAttribute('src'); v.el.load(); }
+      v.el.remove();
+      URL.revokeObjectURL(v.url);
+    }
+    function make(id, kind, file) {
+      const el = kind === 'image' ? new Image() : document.createElement(kind);
+      const v = { el, kind, seq: null, file, url: URL.createObjectURL(file) };
+      if (sounding(v)) {
+        el.preload = 'auto';
+        if (kind === 'video') el.playsInline = true;
+        el.addEventListener('ended', () => report('ended', { id, seq: v.seq }));
+        el.addEventListener('error', () => report('error', { id, seq: v.seq }));
+        el.addEventListener('loadedmetadata', stat);
+      }
+      if (kind === 'image') el.alt = '';
+      el.src = v.url;
+      live.set(id, v);
+      return v;
+    }
+    async function start(v) {
+      try { await v.el.play(); setBlocked(false); } catch (err) { if (err.name === 'NotAllowedError') setBlocked(true); } // AbortError: paused or gone meanwhile
+    }
+    function apply(list, sent) {
+      for (const [id, f] of Object.entries(sent && typeof sent === 'object' ? sent : {})) if (f instanceof Blob) files.set(id, f);
+      voices = (Array.isArray(list) ? list : []).filter((w) => w && typeof w.id === 'string' && MEDIA_KINDS.includes(w.kind));
+      const want = new Set(voices.map((w) => w.id));
+      for (const id of [...live.keys()]) if (!want.has(id)) drop(id);
+      let shown = null;
+      for (const w of voices) {
+        const file = files.get(w.id);
+        let v = live.get(w.id);
+        if (v && (v.file !== file || v.kind !== w.kind)) { drop(w.id); v = null; }
+        if (!v && file) v = make(w.id, w.kind, file);
+        if (!v) continue;
+        if (w.show) shown = v.el;
+        if (!sounding(v)) { v.seq = w.seq; continue; }
+        v.el.loop = w.loop === true;
+        v.el.volume = clamp(num(w.vol, 1), 0, 1);
+        if (v.seq !== w.seq) { v.seq = w.seq; v.el.currentTime = Math.max(0, num(w.at, 0)); }
+        if (!w.playing) v.el.pause(); else if (v.el.paused) start(v);
+      }
+      if (shown && shown.parentNode !== frame) frame.replaceChildren(shown);
+      stage.classList.toggle('on', !!shown);
+      if (!voices.some((w) => w.playing && sounding(w))) setBlocked(false);
+      stat();
+    }
+    setInterval(() => { if ([...live.values()].some((v) => sounding(v) && !v.el.paused)) stat(); }, 500);
+    return {
+      apply,
+      clear: () => apply([]),
+      retry() { // a click in this window: the browser lets it play sound now
+        if (blocked) for (const w of voices) { const v = live.get(w.id); if (w.playing && v && sounding(v) && v.el.paused) start(v); }
+      },
+      have: () => [...files.keys()],
+      audible: () => [...live.values()].some((v) => sounding(v) && !v.el.paused && v.el.volume > 0),
+      snapshot: () => voices.map((w) => { const v = live.get(w.id); return { ...w, t: v && sounding(v) ? v.el.currentTime : num(w.at, 0) }; }),
+    };
+  }
+
+  // ---- the Media panel, in the board's window
+  const MEDIA_KEY = 'media', MEDIA_FILES_KEY = 'mediaFiles'; // the list and its settings; the handles, by id
+  const media = { items: [], auto: true, wrap: false, duck: true, vol: 80 };
+  // item: { id, name, kind: 'audio'|'video'|'image', pinned: Always playing (audio only), times: plays 1–99 times,
+  //         loop: until stopped, secs: how long a picture stays up when the next one comes by itself, vol: an Always
+  //         playing track's own volume, dur: seconds, once known }
+  const mFiles = new Map(), mHandles = new Map(); // id -> File it can play now; id -> the handle that's saved
+  const mNeed = new Set(), mLost = new Set();     // waiting for your OK; moved or renamed since
+  const mLayers = new Map();                      // Always playing tracks playing (or paused): id -> voice
+  const mRows = new Map();                        // id -> parts of its row, for mStatus
+  let mNow = null;            // the playlist's voice
+  let mCursor = null;         // the playlist item started last: Next and Previous go on from there
+  let mSeq = 1, mBlocked = false, mDenied = false, mOpen = null, mLocal = null, mSaveTimer = 0, mDragged = 0;
+  let mHandlesChanged = false; // the handles are saved only then: writing them takes the browser a while
+  const mItem = (id) => media.items.find((it) => it.id === id);
+  const mVoice = (id) => (mNow && mNow.id === id ? mNow : mLayers.get(id));
+  const mPlaylist = () => media.items.filter((it) => !it.pinned);
+  const mNowItem = () => mNow && mItem(mNow.id);
+  const mDucked = () => { const it = mNowItem(); return media.duck && !!it && it.kind === 'video' && mNow.playing; };
+  const mOnScreen = () => { const it = mNowItem(); return !!it && it.kind !== 'audio'; };
+  function cleanMediaItem(x) {
+    if (!x || typeof x !== 'object' || typeof x.id !== 'string' || !MEDIA_KINDS.includes(x.kind)) return null;
+    return {
+      id: x.id.slice(0, 40), name: String(x.name || 'File').slice(0, 200), kind: x.kind, pinned: x.kind === 'audio' && x.pinned === true,
+      times: clamp(Math.round(num(x.times, 1)), 1, 99), loop: x.loop === true, secs: clamp(Math.round(num(x.secs, 20)), 1, 600),
+      vol: clamp(Math.round(num(x.vol, 70)), 0, 100), dur: Number.isFinite(x.dur) && x.dur > 0 ? x.dur : null,
+    };
+  }
+
+  // what's playing, as the window that plays it is told
+  function mVoices() {
+    const out = [], duck = mDucked() ? DUCKED : 1;
+    for (const [id, v] of mLayers) {
+      const it = mItem(id);
+      if (it) out.push({ id, kind: it.kind, seq: v.seq, at: v.at, playing: v.playing, loop: it.loop, vol: (it.vol / 100) * duck, round: v.round, layer: true });
+    }
+    const it = mNowItem();
+    if (it) out.push({ id: it.id, kind: it.kind, seq: mNow.seq, at: mNow.at, playing: mNow.playing, loop: it.loop, vol: media.vol / 100, round: mNow.round, show: it.kind !== 'audio' });
+    return out;
+  }
+  function mPush() {
+    const voices = mVoices();
+    if (pv) { // the Player View plays it, once it's there. Each file goes over once.
+      if (pv.ready) {
+        const files = {};
+        for (const { id } of voices) { const f = mFiles.get(id); if (f && pv.mfiles.get(id) !== f) { files[id] = f; pv.mfiles.set(id, f); } }
+        tell(pv.win, 'media', { voices, files });
+        if (mLocal) mLocal.clear();
+      }
+    } else {
+      const files = {};
+      for (const { id } of voices) if (mFiles.has(id)) files[id] = mFiles.get(id);
+      (mLocal || (mLocal = mediaOutput($('mediaStage'), mOnReport))).apply(voices, files);
+    }
+    mStatus();
+  }
+  function mMoveOut() { // it plays in another window now: from where it got to
+    for (const v of [mNow, ...mLayers.values()]) if (v) { v.at = v.t; v.seq = mSeq++; }
+    mPush();
+  }
+  // The Player View is there: new, refreshed, or found again after this page was refreshed (then it knows best what's
+  // playing, and goes on without a hitch)
+  function mPvReady(d) {
+    pv.mfiles = new Map();
+    for (const id of Array.isArray(d.mhave) ? d.mhave : []) if (mFiles.has(id)) pv.mfiles.set(id, mFiles.get(id));
+    const theirs = (Array.isArray(d.media) ? d.media : []).filter((w) => w && typeof w.id === 'string' && Number.isFinite(w.seq));
+    if (!theirs.length || mNow || mLayers.size) return mMoveOut();
+    for (const w of theirs) {
+      const it = mItem(w.id);
+      if (!it || !!w.layer !== it.pinned) continue;
+      const v = { id: it.id, seq: w.seq, at: num(w.at, 0), t: num(w.t, 0), playing: w.playing === true, round: clamp(Math.round(num(w.round, 1)), 1, 99) };
+      if (it.pinned) mLayers.set(it.id, v); else { mNow = v; mCursor = it.id; }
+      mSeq = Math.max(mSeq, w.seq + 1);
+    }
+    mPush();
+  }
+  function mOnReport(kind, d) {
+    if (!d || typeof d !== 'object') return;
+    if (kind === 'blocked') return mSetBlocked(d.on === true);
+    if (kind === 'stat') {
+      for (const s of Array.isArray(d.voices) ? d.voices : []) {
+        const v = s && typeof s.id === 'string' && mVoice(s.id), it = v && mItem(v.id);
+        if (!it || v.seq !== s.seq) continue;
+        if (Number.isFinite(s.t)) v.t = s.t;
+        if (Number.isFinite(s.dur) && s.dur > 0 && it.dur !== Math.round(s.dur * 10) / 10) { it.dur = Math.round(s.dur * 10) / 10; saveMediaSoon(); }
+      }
+      return mStatus();
+    }
+    const v = typeof d.id === 'string' && mVoice(d.id), it = v && mItem(v.id);
+    if (!it || v.seq !== d.seq) return; // about something that has moved on since
+    if (kind === 'ended') {
+      if (!it.loop && v.round < it.times) { v.round++; v.at = v.t = 0; v.seq = mSeq++; return mPush(); }
+      mDone(v);
+    } else if (kind === 'error') {
+      toast(`This browser can’t play “${snip(it.name)}”. Convert it to MP4 (H.264 video, AAC sound), for example with the free HandBrake.`, 8000, true);
+      mDone(v, false);
+    }
+  }
+  function mSetBlocked(on) {
+    if (on && !mBlocked) toast(pv ? 'The Player View wants a click before it plays sound: click anywhere in it.' : 'Click anywhere on this page, and the sound starts.', 6000);
+    mBlocked = on;
+    mStatus();
+  }
+  function mDone(v, next = true) { // it has played as many times as it should
+    if (mLayers.get(v.id) === v) mLayers.delete(v.id);
+    else if (mNow === v) { mNow = null; if (next && media.auto) return mNext(true); }
+    mPush();
+  }
+
+  // ---- what you do
+  function mReady(id) { // its file is open. If it isn't, what it needs is asked for.
+    if (mFiles.has(id)) return true;
+    if (mLost.has(id)) mFind(id); else if (mNeed.has(id)) mReconnect();
+    return false;
+  }
+  function mStart(id) { // a playlist item, from the start
+    const it = mItem(id);
+    if (!it) return;
+    if (it.pinned) return mLayer(id);
+    if (!mReady(id)) return;
+    mCursor = id;
+    mNow = { id, seq: mSeq++, at: 0, t: 0, playing: true, round: 1 };
+    mPush();
+  }
+  function mLayer(id) { // an Always playing track: start it, pause it, or go on
+    const v = mLayers.get(id);
+    if (v) v.playing = !v.playing;
+    else if (mReady(id)) mLayers.set(id, { id, seq: mSeq++, at: 0, t: 0, playing: true, round: 1 });
+    else return;
+    mPush();
+  }
+  function mPauseNow() {
+    const it = mNowItem();
+    if (!it || it.kind === 'image') return;
+    mNow.playing = !mNow.playing;
+    mPush();
+  }
+  function mStopNow() { if (mNow) { mNow = null; mPush(); } }
+  function mStopLayers() { if (mLayers.size) { mLayers.clear(); mPush(); } }
+  function mSeek(sec) {
+    if (!mNow) return;
+    mNow.at = mNow.t = Math.max(0, sec);
+    mNow.seq = mSeq++;
+    mPush();
+  }
+  function mNext(auto = false) { // auto: the last one finished by itself
+    const list = mPlaylist(), at = list.findIndex((it) => it.id === mCursor);
+    for (let k = 1; k <= list.length; k++) {
+      let j = at + k;
+      if (j >= list.length) { if (!media.wrap) break; j -= list.length; }
+      if (mFiles.has(list[j].id)) return mStart(list[j].id);
+    }
+    if (auto) { mNow = null; mPush(); }
+  }
+  function mPrev() {
+    const it = mNowItem();
+    if (it && it.kind !== 'image' && mNow.t > 3) return mSeek(0); // like any player: back to its start first
+    const list = mPlaylist(), at = list.findIndex((x) => x.id === mCursor);
+    for (let j = at - 1; j >= 0; j--) if (mFiles.has(list[j].id)) return mStart(list[j].id);
+    if (it) mSeek(0);
+  }
+  function mPin(id) { // into Always playing, or back into the playlist
+    const it = mItem(id);
+    if (!it || it.kind !== 'audio') return;
+    it.pinned = !it.pinned;
+    if (it.pinned && mNow && mNow.id === id) { mLayers.set(id, mNow); mNow = null; } // it goes on playing, up there
+    if (!it.pinned) mLayers.delete(id);
+    if (it.pinned) media.items = [...media.items.filter((x) => x !== it), it]; // at the bottom of Always playing
+    mListChanged(); mPush();
+  }
+  function mRemove(id) {
+    media.items = media.items.filter((it) => it.id !== id);
+    mLayers.delete(id);
+    if (mNow && mNow.id === id) mNow = null;
+    mFiles.delete(id); mHandles.delete(id); mNeed.delete(id); mLost.delete(id); // (its handle goes with the next save of them)
+    if (mOpen === id) mOpen = null;
+    mListChanged(); mPush();
+  }
+  function mListChanged() { saveMediaSoon(); renderMedia(); }
+
+  // ---- files in, and back after the browser was closed
+  async function mAdd(list) { // [{ handle } or { file }]: what was picked or dropped. quiet: in a folder, where other files are normal
+    let added = 0, other = 0;
+    for (const x of list) {
+      if (media.items.length >= MEDIA_MAX) { toast(`The list holds up to ${MEDIA_MAX} files.`, 4000, true); break; }
+      let { file, handle } = x;
+      if (handle) { try { file = await handle.getFile(); } catch (err) { console.warn(err); handle = null; } } // then only for now, if it came with the file itself
+      const kind = file ? mediaKind(file) : null;
+      if (!kind) { if (!x.quiet) other++; continue; }
+      const it = cleanMediaItem({ id: uid(), name: file.name, kind });
+      media.items.push(it);
+      mFiles.set(it.id, file);
+      if (handle) { mHandles.set(it.id, handle); mHandlesChanged = true; }
+      mProbe(it);
+      added++;
+    }
+    if (added) mListChanged();
+    if (other) toast(added ? `${added} added. The other ${other === 1 ? 'one isn’t' : `${other} aren’t`} music, a video or a picture.` : 'Only music, videos and pictures can go in the Media list.', 4500, !added);
+    else if (added) toast(added === 1 ? 'Added to the playlist' : `${added} files added to the playlist`);
+    else if (list.length) toast('There were no music, videos or pictures in it.', 4000, true);
+  }
+  async function mPick() {
+    if (!canKeepFiles) return $('mediaInput').click();
+    let handles;
+    try { handles = await window.showOpenFilePicker({ multiple: true, types: MEDIA_PICK }); } catch (err) { if (err.name !== 'AbortError') { console.warn(err); $('mediaInput').click(); } return; }
+    mAdd(handles.map((handle) => ({ handle })));
+  }
+  function mDrop(dt) { // the browser's own pointers have to be asked for straight away, while the drop is going on
+    const got = Array.from(dt.items || []).filter((i) => i.kind === 'file').map((i) => ({ file: i.getAsFile(), handle: canKeepFiles && i.getAsFileSystemHandle ? i.getAsFileSystemHandle().catch(() => null) : null }));
+    (async () => {
+      const list = [];
+      for (const g of got) {
+        const h = await g.handle;
+        if (h && h.kind === 'directory') { // a folder: what's in it, by name
+          const inside = [];
+          try { for await (const c of h.values()) if (c.kind === 'file') inside.push(c); } catch (err) { console.warn(err); }
+          inside.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+          list.push(...inside.map((handle) => ({ handle, quiet: true })));
+        } else if (h && h.kind === 'file') list.push({ handle: h, file: g.file });
+        else if (g.file) list.push({ file: g.file });
+      }
+      mAdd(list);
+    })();
+  }
+  async function mOpenFile(id, ask) { // 'ok'; 'ask': it needs your OK; 'no': you said no; 'lost': moved or renamed
+    const h = mHandles.get(id);
+    try {
+      let p = await h.queryPermission({ mode: 'read' });
+      if (p === 'prompt' && ask) p = await h.requestPermission({ mode: 'read' }); // the browser asks you, in its own words
+      if (p !== 'granted') { mNeed.add(id); return p === 'denied' ? 'no' : 'ask'; }
+      mFiles.set(id, await h.getFile());
+      mNeed.delete(id); mLost.delete(id);
+      return 'ok';
+    } catch (err) {
+      if (err.name === 'NotFoundError' || err.name === 'NotReadableError') { mNeed.delete(id); mLost.add(id); return 'lost'; }
+      console.warn(err); mNeed.add(id); return 'ask';
+    }
+  }
+  async function mReconnect() {
+    const ids = media.items.map((it) => it.id).filter((id) => mNeed.has(id));
+    if (!ids.length) return;
+    // Your OK for one is meant to bring back all of them: the browser lists every file in its question. One that's still
+    // waiting after that gets asked about with the next click, never several at once.
+    const first = await mOpenFile(ids[0], true);
+    for (const id of ids.slice(1)) await mOpenFile(id, false);
+    mDenied = first === 'no';
+    const back = ids.filter((id) => mFiles.has(id));
+    for (const id of back) mProbe(mItem(id), true);
+    renderMedia();
+    if (back.length) toast(`${back.length === 1 ? '1 file' : `${back.length} files`} reconnected${mLost.size ? `. ${mLost.size === 1 ? '1 was' : `${mLost.size} were`} moved or renamed: use Find it` : ''}`, 4000);
+  }
+  async function mFind(id) { // it was moved or renamed: show where it is now
+    const it = mItem(id);
+    if (!it || !canKeepFiles) return;
+    let handle, file;
+    try { [handle] = await window.showOpenFilePicker({ types: MEDIA_PICK }); file = await handle.getFile(); } catch (err) { if (err.name !== 'AbortError') console.warn(err); return; }
+    const kind = mediaKind(file);
+    if (!kind) return toast('That isn’t music, a video or a picture.', 4000, true);
+    Object.assign(it, { name: String(file.name).slice(0, 200), kind, dur: null });
+    if (kind !== 'audio' && it.pinned) { it.pinned = false; mLayers.delete(id); }
+    mHandles.set(id, handle); mFiles.set(id, file); mLost.delete(id); mNeed.delete(id);
+    mHandlesChanged = true;
+    mProbe(it);
+    mListChanged();
+    toast(`Found again: ${snip(it.name)}`);
+  }
+  let probing = Promise.resolve();
+  function mProbe(it, onlyIfUnknown = false) { // how long it is, and whether a "video" has only sound in it
+    if (!it || it.kind === 'image' || !mFiles.has(it.id) || (onlyIfUnknown && it.dur)) return;
+    probing = probing.then(() => new Promise((done) => {
+      const el = document.createElement('video'), url = URL.createObjectURL(mFiles.get(it.id));
+      let timer = 0;
+      const end = () => { clearTimeout(timer); el.removeAttribute('src'); el.load(); URL.revokeObjectURL(url); done(); };
+      timer = setTimeout(end, 8000);
+      el.muted = true; el.preload = 'metadata';
+      el.addEventListener('loadedmetadata', () => {
+        if (Number.isFinite(el.duration) && el.duration > 0) it.dur = Math.round(el.duration * 10) / 10;
+        const onlySound = it.kind === 'video' && !el.videoWidth && !(mNow && mNow.id === it.id);
+        if (onlySound) it.kind = 'audio';
+        saveMediaSoon();
+        if (onlySound) renderMedia(); else mStatus();
+        end();
+      });
+      el.addEventListener('error', end);
+      el.src = url;
+    }));
+  }
+
+  // ---- kept in this browser
+  function saveMediaSoon() { if (!mSaveTimer) mSaveTimer = setTimeout(saveMedia, 300); }
+  async function saveMedia(leaving = false) {
+    clearTimeout(mSaveTimer); mSaveTimer = 0;
+    if (!storageOk) return;
+    const items = media.items.filter((it) => mHandles.has(it.id)); // only what can be found again
+    const entries = { [MEDIA_KEY]: { v: 1, items, auto: media.auto, wrap: media.wrap, duck: media.duck, vol: media.vol } };
+    if (mHandlesChanged) { entries[MEDIA_FILES_KEY] = Object.fromEntries(items.map((it) => [it.id, mHandles.get(it.id)])); mHandlesChanged = false; }
+    try { await idb.setMany(entries, {}, leaving); } catch (err) { storageFailed(err); }
+  }
+  async function loadMedia() {
+    let saved = null, handles = null;
+    try { [saved, handles] = await Promise.all([idb.get(MEDIA_KEY), idb.get(MEDIA_FILES_KEY)]); } catch (err) { console.warn(err); }
+    if (saved && typeof saved === 'object') {
+      media.auto = saved.auto !== false; media.wrap = saved.wrap === true; media.duck = saved.duck !== false;
+      media.vol = clamp(Math.round(num(saved.vol, 80)), 0, 100);
+    }
+    const hs = handles && typeof handles === 'object' ? handles : {};
+    media.items = (Array.isArray(saved && saved.items) ? saved.items : []).map(cleanMediaItem)
+      .filter((it) => it && hs[it.id] && typeof hs[it.id].getFile === 'function').slice(0, MEDIA_MAX);
+    for (const it of media.items) mHandles.set(it.id, hs[it.id]);
+    await Promise.all(media.items.map((it) => mOpenFile(it.id, false))); // after a refresh the browser often still allows it
+    for (const it of media.items) mProbe(it, true);
+    syncMediaInputs(); renderMedia();
+  }
+
+  // ---- the panel
+  const mBadge = (it) => (it.kind === 'image' ? `${it.secs} s` : it.loop ? 'Loop' : it.times > 1 ? `${it.times}×` : 'Once');
+  function mRow(it) {
+    const layer = it.pinned, li = mkEl('li', layer ? 'media-row layer' : 'media-row'), r = { li, icon: '' };
+    li.dataset.id = it.id;
+    if (layer) {
+      r.play = mkEl('button', 'icon-btn mr-play');
+      r.play.setAttribute('aria-label', `Play or pause ${it.name}`);
+      r.play.addEventListener('click', (e) => { e.stopPropagation(); mLayer(it.id); });
+      li.append(r.play);
+    } else {
+      const grip = mkEl('span', 'mr-grip');
+      grip.title = 'Drag to move it';
+      grip.append(mIcon('grip'));
+      grip.addEventListener('pointerdown', (e) => mDragRow(e, it.id));
+      grip.addEventListener('click', (e) => e.stopPropagation());
+      const kind = mkEl('span', 'mr-kind');
+      kind.append(mIcon(it.kind));
+      li.append(grip, kind);
+    }
+    const text = mkEl('span', 'mr-text'), sub = layer ? mkEl('span', 'mr-sub') : null; // sub: the line under an Always playing track
+    r.meta = mkEl('span', 'mr-meta');
+    text.append(mkEl('span', 'nm', it.name));
+    if (sub) sub.append(r.meta); else text.append(r.meta);
+    li.append(text);
+    if (mLost.has(it.id)) {
+      const find = mkEl('button', 'btn small', 'Find it');
+      find.addEventListener('click', (e) => { e.stopPropagation(); mFind(it.id); });
+      (sub || li).append(find);
+    }
+    if (it.kind === 'audio') {
+      const pin = mkEl('button', 'icon-btn mr-pin');
+      pin.title = layer ? 'Move it back to the playlist' : 'Always playing: keeps it going under everything';
+      pin.setAttribute('aria-label', pin.title);
+      pin.setAttribute('aria-pressed', String(layer));
+      pin.append(mIcon('pin'));
+      pin.addEventListener('click', (e) => { e.stopPropagation(); mPin(it.id); });
+      li.append(pin);
+    }
+    r.badge = mkEl('button', 'mr-badge');
+    r.badge.title = it.kind === 'image' ? 'How long it stays up, and more' : 'How many times it plays, and more';
+    r.badge.setAttribute('aria-expanded', String(mOpen === it.id));
+    r.badgeText = mkEl('span');
+    r.badge.append(r.badgeText, mIcon('down'));
+    r.badge.addEventListener('click', (e) => { e.stopPropagation(); mOpen = mOpen === it.id ? null : it.id; renderMedia(); });
+    const del = mkEl('button', 'icon-btn mr-del');
+    del.title = 'Remove from the list (the file stays on your computer)';
+    del.setAttribute('aria-label', `Remove ${it.name} from the list`);
+    del.append(mIcon('trash'));
+    del.addEventListener('click', (e) => {
+      e.stopPropagation();
+      mRemove(it.id);
+      toast(`Removed “${snip(it.name)}” from the list. The file stays on your computer.`, 4000);
+    });
+    li.append(r.badge, del);
+    if (sub) { // how it's going, and its own volume
+      const vol = mkEl('input', 'mr-vol');
+      Object.assign(vol, { type: 'range', min: 0, max: 100, step: 1, value: it.vol, title: 'Its own volume' });
+      vol.setAttribute('aria-label', `Volume of ${it.name}`);
+      for (const t of ['click', 'pointerdown']) vol.addEventListener(t, (e) => e.stopPropagation());
+      vol.addEventListener('input', () => { it.vol = +vol.value; mPush(); saveMediaSoon(); });
+      sub.append(vol);
+      li.append(sub);
+    }
+    li.addEventListener('click', () => { if (performance.now() - mDragged > 300) (layer ? mLayer : mStart)(it.id); });
+    mRows.set(it.id, r);
+    return li;
+  }
+  function mSettings(it) { // under its row: how many times, looping, how long a picture stays up
+    const li = mkEl('li', 'media-set'), err = mkEl('div', 'err');
+    err.setAttribute('aria-live', 'polite');
+    const changed = () => { saveMediaSoon(); mPush(); };
+    const count = (label, key, max, unit, also) => {
+      const n = mkEl('input');
+      Object.assign(n, { type: 'number', min: 1, max, step: 1, value: it[key] });
+      n.setAttribute('aria-label', `${label} (${unit})`);
+      n.addEventListener('input', () => {
+        const v = Number(n.value), ok = n.value.trim() !== '' && Number.isInteger(v) && v >= 1 && v <= max;
+        err.textContent = ok ? '' : `Enter a whole number from 1 to ${max}`;
+        if (!ok) return;
+        it[key] = v;
+        if (also) also();
+        changed();
+      });
+      n.addEventListener('change', () => { if (err.textContent) { n.value = it[key]; err.textContent = ''; } }); // left as it was
+      const row = mkEl('label', 'ms-count');
+      row.append(label, n, unit);
+      return row;
+    };
+    if (it.kind === 'image') {
+      li.append(count('Stays up', 'secs', 600, 'seconds'), err, mkEl('p', 'meta', 'When the next one plays by itself. Otherwise it stays until you go on.'));
+    } else {
+      const loop = mkEl('input');
+      loop.type = 'checkbox';
+      loop.checked = it.loop;
+      loop.addEventListener('change', () => { it.loop = loop.checked; changed(); });
+      const loopRow = mkEl('label', 'check');
+      loopRow.append(loop, ' Loop until stopped');
+      li.append(count('Plays', 'times', 99, 'times', () => { it.loop = false; loop.checked = false; }), err, loopRow);
+    }
+    return li;
+  }
+  function renderMedia() {
+    mRows.clear();
+    const rows = (items) => items.flatMap((it) => (mOpen === it.id ? [mRow(it), mSettings(it)] : [mRow(it)]));
+    const layers = media.items.filter((it) => it.pinned), list = mPlaylist();
+    $('layerList').replaceChildren(...(layers.length ? rows(layers) : [mkEl('li', 'media-none', 'Pin a track in the playlist to keep it playing under everything. Several can play at once.')]));
+    $('playList').replaceChildren(...(list.length ? rows(list) : [mkEl('li', 'media-none', 'Add music, videos or pictures, or drop them on this panel.')]));
+    $('mediaCount').textContent = media.items.length || '';
+    mStatus();
+  }
+  function mStatus() { // what's playing, how far it got: everything that changes while it plays
+    const duck = mDucked();
+    for (const [id, r] of mRows) {
+      const it = mItem(id), v = mVoice(id);
+      if (!it) continue;
+      r.li.classList.toggle('on', !!v && (v === mNow || v.playing));
+      r.li.classList.toggle('off', mNeed.has(id) || mLost.has(id));
+      r.badgeText.textContent = mBadge(it);
+      r.badge.classList.toggle('x', it.kind !== 'image' && (it.loop || it.times > 1));
+      if (r.play) {
+        const icon = v && v.playing ? 'pause' : 'play';
+        if (r.icon !== icon) { r.play.replaceChildren(mIcon(icon)); r.icon = icon; }
+      }
+      let meta = '';
+      if (mLost.has(id)) meta = 'Moved or renamed since last time';
+      else if (mNeed.has(id)) meta = 'Waiting for your OK';
+      else if (!it.pinned) meta = it.kind !== 'image' && it.dur ? mTime(it.dur) : ''; // how long it is
+      else if (it.pinned) {
+        const left = v && it.dur ? `${mTime(it.dur - v.t)} left` : 'Playing';
+        meta = !v ? 'Off' : !v.playing ? 'Paused' : (duck ? 'Turned down · ' : '') + (it.loop ? 'Looping' : it.times > 1 ? `Play ${v.round} of ${it.times}` : left);
+      }
+      r.meta.textContent = meta;
+      r.meta.hidden = !meta && !it.pinned;
+      r.meta.classList.toggle('bad', mLost.has(id));
+    }
+    const it = mNowItem(), held = it && it.kind === 'image' && !media.auto;
+    $('mnName').textContent = it ? it.name : pv ? 'Players see the map' : 'Nothing playing';
+    $('mnName').classList.toggle('none', !it);
+    const icon = it ? it.kind : 'map';
+    if ($('mnIcon').dataset.icon !== icon) { $('mnIcon').replaceChildren(mIcon(icon)); $('mnIcon').dataset.icon = icon; }
+    $('mnIcon').classList.toggle('none', !it);
+    $('mnPlay').hidden = !it || it.kind === 'image';
+    const pp = mNow && mNow.playing ? 'pause' : 'play';
+    if ($('mnPlay').dataset.icon !== pp) { $('mnPlay').replaceChildren(mIcon(pp)); $('mnPlay').dataset.icon = pp; }
+    $('mnPlay').title = pp === 'pause' ? 'Pause' : 'Play';
+    $('mnPlay').setAttribute('aria-label', $('mnPlay').title);
+    $('mnStop').hidden = !it;
+    $('mnStop').title = it && it.kind !== 'audio' ? 'Back to the map' : 'Stop';
+    $('mnStop').setAttribute('aria-label', $('mnStop').title);
+    const len = it ? (it.kind === 'image' ? it.secs : it.dur) : 0;
+    $('mnFill').style.width = `${!it ? 0 : held ? 100 : len ? clamp((mNow.t / len) * 100, 0, 100) : 0}%`;
+    $('mnBar').classList.toggle('seek', !!it && it.kind !== 'image' && !!it.dur);
+    $('mnTime').textContent = !it ? '' : it.kind === 'image' ? (held ? 'Until you go on' : `${Math.ceil(Math.max(0, it.secs - mNow.t))} s left`)
+      : `${mTime(mNow.t)}${it.dur ? ` / ${mTime(it.dur)}` : ''}`;
+    $('mnRound').textContent = !it || it.kind === 'image' ? '' : it.loop ? 'Looping' : it.times > 1 ? `Play ${mNow.round} of ${it.times}` : '';
+    const playing = [...mLayers.values()].filter((v) => v.playing).length;
+    $('layerCount').textContent = playing ? `${playing} playing` : '';
+    $('layerStopAll').hidden = !mLayers.size;
+    $('mediaNote').hidden = !mBlocked;
+    $('mediaNote').textContent = pv ? 'The Player View wants a click before it plays sound: click anywhere in it.' : 'Click anywhere on this page, and the sound starts.';
+    const need = mNeed.size;
+    $('mediaReconnect').hidden = !need;
+    $('mediaReconnectText').textContent = mDenied
+      ? `The browser didn’t allow it. Your ${need === 1 ? 'file stays' : `${need} files stay`} listed: try again whenever you’re ready.`
+      : `Your ${need === 1 ? 'media file is' : `${need} media files are`} still listed. The browser wants your OK before this page opens ${need === 1 ? 'it' : 'them'} again. Nothing is uploaded: ${need === 1 ? 'it stays' : 'they stay'} on your computer.`;
+  }
+  function syncMediaInputs() {
+    $('mediaAuto').checked = media.auto; $('mediaWrap').checked = media.wrap; $('mediaDuck').checked = media.duck; $('mediaVol').value = media.vol;
+    $('mediaKeep').hidden = canKeepFiles;
+  }
+  function mDragRow(e, id) { // the grip: to another place in the playlist
+    if (e.button > 0) return;
+    e.preventDefault(); e.stopPropagation();
+    if (mOpen) { mOpen = null; renderMedia(); }
+    const ul = $('playList'), li = mRows.get(id).li;
+    li.classList.add('dragging');
+    const move = (ev) => {
+      const after = [...ul.children].find((el) => el !== li && el.getBoundingClientRect().top + el.offsetHeight / 2 > ev.clientY) || null;
+      if (after !== li.nextSibling) ul.insertBefore(li, after);
+    };
+    const up = () => {
+      for (const [t, f] of [['pointermove', move], ['pointerup', up], ['pointercancel', up]]) window.removeEventListener(t, f);
+      li.classList.remove('dragging');
+      mDragged = performance.now();
+      const order = [...ul.children].map((el) => el.dataset.id).filter(Boolean);
+      media.items = [...media.items.filter((it) => it.pinned), ...order.map(mItem).filter(Boolean)];
+      mListChanged();
+    };
+    for (const [t, f] of [['pointermove', move], ['pointerup', up], ['pointercancel', up]]) window.addEventListener(t, f);
+  }
+  function bindMedia() {
+    $('mediaAdd').addEventListener('click', mPick);
+    $('mediaInput').addEventListener('change', (e) => {
+      const files = [...e.target.files];
+      e.target.value = ''; // so the same ones can be picked again
+      mAdd(files.map((file) => ({ file })));
+    });
+    $('mediaReconnectBtn').addEventListener('click', mReconnect);
+    $('layerStopAll').addEventListener('click', mStopLayers);
+    $('mnPlay').addEventListener('click', mPauseNow);
+    $('mnStop').addEventListener('click', mStopNow);
+    $('mnPrev').append(mIcon('prev'));
+    $('mnNext').append(mIcon('next'));
+    $('mnVolIcon').append(mIcon('vol'));
+    $('layerHeadIcon').append(mIcon('pin'));
+    $('mnPrev').addEventListener('click', mPrev);
+    $('mnNext').addEventListener('click', () => mNext());
+    $('mnBar').addEventListener('click', (e) => {
+      const it = mNowItem();
+      if (!it || it.kind === 'image' || !it.dur) return;
+      const b = e.currentTarget.getBoundingClientRect();
+      mSeek(clamp((e.clientX - b.left) / b.width, 0, 1) * it.dur);
+    });
+    const option = (id, key, then) => $(id).addEventListener('change', (e) => { media[key] = e.target.checked; saveMediaSoon(); then(); });
+    option('mediaAuto', 'auto', mStatus);
+    option('mediaWrap', 'wrap', mStatus);
+    option('mediaDuck', 'duck', mPush);
+    $('mediaVol').addEventListener('input', (e) => { media.vol = +e.target.value; mPush(); saveMediaSoon(); });
+    // a picture or video on this window's map: the map underneath doesn't hear about clicks on it
+    const stage = $('mediaStage');
+    for (const t of ['pointerdown', 'dblclick', 'wheel', 'contextmenu']) stage.addEventListener(t, (e) => e.stopPropagation());
+    $('mediaBack').addEventListener('click', mStopNow);
+    window.addEventListener('pointerdown', () => { if (mLocal) mLocal.retry(); }, true);
+    let last = performance.now();
+    setInterval(() => { // a picture counts its own time
+      const now = performance.now(), dt = (now - last) / 1000, it = mNowItem();
+      last = now;
+      if (!it || it.kind !== 'image' || !media.auto) return;
+      mNow.t += dt;
+      if (mNow.t >= it.secs) mDone(mNow); else mStatus();
+    }, 250);
+    syncMediaInputs(); renderMedia();
+  }
+
   // ---- in the Player View's own window: no controls, nothing read from or written to storage
   const isPlayerView = document.documentElement.classList.contains('players');
   function bootPlayerView() {
@@ -5971,8 +6778,16 @@
     let glide = null, queued = false, loading = false, line = Promise.resolve();
     const size = () => ({ w: viewport.clientWidth, h: viewport.clientHeight });
     const gone = () => !host || host.closed;
+    const mOut = mediaOutput($('mediaStage'), (kind, d) => { // music, videos and pictures (see there)
+      if (kind === 'blocked') $('pvSound').hidden = !d.on;
+      if (!gone()) tell(host, `m-${kind}`, d);
+    });
+    const chip = () => { $('mediaChip').hidden = !mOut.audible(); };
+    for (const type of ['pointerdown', 'keydown']) window.addEventListener(type, () => { mOut.retry(); setTimeout(chip, 300); }, true);
     const here = () => {
-      if (!gone()) tell(host, 'here', { ...size(), got: !!board, map: mapIdOf(S), lock: locked ? spot : null });
+      if (gone()) mOut.clear(); // nobody left to say what plays
+      chip();
+      if (!gone()) tell(host, 'here', { ...size(), got: !!board, map: mapIdOf(S), lock: locked ? spot : null, media: mOut.snapshot(), mhave: mOut.have() });
       else if (board) toast('The board of this Player View was closed', 0);
       else $('pvWait').textContent = 'This is the Player View. Open it from your board, with “Spawn Player View”.';
     };
@@ -6039,6 +6854,11 @@
       if (!fromUs(e) || e.source !== host) return;
       if (d.kind === 'board' && d.board && typeof d.board === 'object') line = line.then(() => showBoard(d)).catch((err) => console.warn(err));
       else if (d.kind === 'rolls') showRolls(d.rolls);
+      else if (d.kind === 'media') { mOut.apply(d.voices, d.files); setTimeout(chip, 300); }
+      else if (d.kind === 'maptime' && typeof d.id === 'string' && Number.isFinite(d.at)) { // the animated map, paused or not
+        pvMapT = { id: d.id, paused: d.paused === true, at: Math.max(0, d.at), when: performance.now() };
+        mapTimeApply();
+      }
       else if (d.kind === 'view' && cleanSpot(d.spot)) {
         if (d.glide && shown) glide = { from: shown, at: performance.now() };
         spot = cleanSpot(d.spot);
@@ -6059,6 +6879,7 @@
     try { id = sessionStorage.getItem('board'); } catch { /* no storage: start empty */ }
     if (id === null || !(await openBoard(id))) { setBoardId(null); drawBoard(); }
     await showPast();
+    await loadMedia();
     window.addEventListener('message', fromPlayerView); // not before the board is there: an open Player View would go blank
   }
 
